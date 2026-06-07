@@ -99,11 +99,19 @@ class Jarvis:
         falls back to cloud; gives a clear message if neither is available.
 
         prefer_cloud routes a high-reasoning turn to the frontier model *when a
-        key is set* (Decision #3) -- otherwise it stays local."""
+        key is set* (Decision #3) -- otherwise it stays local. If the cloud call
+        fails (no credits, network), it falls back to the local brain."""
         if prefer_cloud and self.cloud_available():
-            return self._cloud_brain().run(
-                system_blocks=system_blocks, messages=messages,
-                registry=registry, on_text=on_text, on_tool=on_tool)
+            try:
+                return self._cloud_brain().run(
+                    system_blocks=system_blocks, messages=messages,
+                    registry=registry, on_text=on_text, on_tool=on_tool)
+            except Exception as e:
+                local = self._local_brain()
+                if local.available() and local.has_model():
+                    return local.run(self._flatten_system(system_blocks), messages,
+                                     registry=registry, on_text=on_text, on_tool=on_tool)
+                raise RuntimeError(f"Cloud brain failed and no local fallback: {e}")
         prefer_local = self.config.get("brain", "prefer_local", default=False)
         local = self._local_brain()
         if prefer_local and local.available():
@@ -131,10 +139,17 @@ class Jarvis:
         runs on whichever brain is active (local-first). Used by the agent team so
         it stays brain-agnostic. Mirrors `_run_brain`'s selection + error messages."""
         if prefer_cloud and self.cloud_available():
-            return self._cloud_brain().run(
-                system_blocks=[{"type": "text", "text": system_text}],
-                messages=messages, registry=registry,
-                on_text=on_text, on_tool=on_tool)
+            try:
+                return self._cloud_brain().run(
+                    system_blocks=[{"type": "text", "text": system_text}],
+                    messages=messages, registry=registry,
+                    on_text=on_text, on_tool=on_tool)
+            except Exception:
+                local = self._local_brain()
+                if local.available() and local.has_model():
+                    return local.run(system_text, messages, registry=registry,
+                                     on_text=on_text, on_tool=on_tool)
+                raise
         prefer_local = self.config.get("brain", "prefer_local", default=False)
         local = self._local_brain()
         if prefer_local and local.available():
@@ -393,10 +408,20 @@ class Jarvis:
     def _completion_fn(self, prefer_cloud: bool = False) -> Callable[[str, str], str]:
         """A non-streaming LLM call (fact extraction, audits, briefings...).
         prefer_cloud routes high-reasoning calls to the frontier model when a key
-        is set (Decision #3); otherwise local-first, cloud fallback."""
-        if prefer_cloud and self.cloud_available():
-            return self._cloud_brain().complete
+        is set (Decision #3); otherwise local-first. Cloud failures (no credits,
+        network) fall back to the local brain."""
         local = self._local_brain()
+        if prefer_cloud and self.cloud_available():
+            cloud = self._cloud_brain()
+
+            def complete(system: str, user: str) -> str:
+                try:
+                    return cloud.complete(system, user)
+                except Exception:
+                    if local.available():
+                        return local.complete(system, user)
+                    raise
+            return complete
         if local.available():
             return local.complete
         return self._cloud_brain().complete
