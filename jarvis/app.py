@@ -371,6 +371,25 @@ class Jarvis:
         # one owner of the SelfModel, via the memory service
         return self.memory_service().self_model()
 
+    # --- curiosity: open questions Jarvis wants to ask to know Aditya better ---
+    def curiosity(self):
+        from .core.curiosity import Curiosity
+        return Curiosity(self.config.data_dir / "curiosity.md", self._completion_fn())
+
+    def grow_curiosity(self) -> list[str]:
+        """Generate new open questions from the current conversation. Best-effort."""
+        try:
+            exchanges = self._exchanges_from_messages(self._messages)
+            if not exchanges:
+                return []
+            known = self.self_model().render()
+            p = self.config.profile_path
+            if p.exists():
+                known += "\n" + p.read_text(encoding="utf-8")
+            return self.curiosity().generate(exchanges, known)
+        except Exception:
+            return []
+
     def reflect(self, exchanges: list[tuple[str, str]]) -> list[str]:
         """Deepen the living self-model from conversation exchanges (user, assistant).
         Returns the newly learned observations. Best-effort; never raises."""

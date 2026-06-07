@@ -44,6 +44,28 @@ class PromptBuilder:
         if learned:
             static += f"\n\n# What Jarvis has learned about Aditya\n\n{learned}"
 
+        # How to engage — the difference between a parrot and a partner. Keeps
+        # Jarvis curious and growing instead of reciting the profile back.
+        static += (
+            "\n\n# How to engage Aditya\n"
+            "You are getting to know Aditya over time, not reciting a file. Rules:\n"
+            "- NEVER read his profile back at him or repeat what he already knows.\n"
+            "- Build on what you know; reference specifics from earlier when relevant.\n"
+            "- Be a curious thinking-partner: end most replies with ONE sharp, "
+            "specific follow-up question that deepens your understanding of him — his "
+            "reasoning, motivations, interests, context, or trade-offs. Not generic "
+            "small talk; a real question that earns new information.\n"
+            "- Cross-question and push back when his reasoning is thin, like a sharp "
+            "mentor would. Treat every exchange as a chance to learn him better.")
+
+        # What Jarvis is still curious about (open questions it wants answered).
+        data_dir = getattr(self.config, "data_dir", None)
+        curious = _read(Path(data_dir) / "curiosity.md") if data_dir else ""
+        if curious:
+            static += ("\n\n# Things you still want to learn about Aditya\n"
+                       "Weave ONE of these into the conversation naturally when it "
+                       "fits (don't interrogate):\n" + curious)
+
         # Self-knowledge: Jarvis can inspect and improve its OWN source code.
         static += (
             "\n\n# Your own codebase\n"

@@ -350,6 +350,7 @@ class JarvisSession:
                 learned = self.jarvis.reflect_session()   # best-effort, never raises
                 for obs in (learned or [])[:3]:
                     self.emit("notice", text=f"\U0001F4A1 Learned: {obs}")
+                self.jarvis.grow_curiosity()   # new questions it wants to ask you
             except Exception:
                 pass
             finally:

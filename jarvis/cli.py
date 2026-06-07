@@ -279,6 +279,38 @@ def cmd_brief(jarvis: Jarvis, args) -> int:
     return 0
 
 
+def cmd_interview(jarvis: Jarvis, args) -> int:
+    """Let Jarvis interview you — it asks the open questions it's curious about
+    and remembers your answers."""
+    cur = jarvis.curiosity()
+    if not cur.questions():
+        print("Jarvis has no open questions yet. Chat with it a bit "
+              "(`jarvis chat` or the app) — it generates questions as it learns, "
+              "then run `jarvis interview` again.")
+        return 0
+    print("Jarvis wants to get to know you. Answer freely; "
+          "blank to skip, 'exit' to stop.\n")
+    asked = 0
+    while True:
+        q = cur.pop()
+        if not q:
+            break
+        try:
+            ans = input(f"jarvis> {q}\nyou> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        if ans.lower() in ("exit", "quit", "stop"):
+            break
+        if ans:
+            jarvis.remember(f"{q} -> {ans}", category="preference")
+            asked += 1
+        if args.max and asked >= args.max:
+            break
+    print(f"\nThanks - noted {asked} answer(s). I'll remember and keep getting to know you.")
+    return 0
+
+
 def cmd_encrypt_db(jarvis: Jarvis, args) -> int:
     """Encrypt existing plaintext rows in the memory DB (one-time migration)."""
     print("Encrypting existing memory.db content at rest...")
@@ -768,6 +800,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     br = sub.add_parser("brief", help="show the morning briefing now")
     br.set_defaults(func=cmd_brief)
+
+    iv = sub.add_parser("interview",
+                        help="let Jarvis ask what it's curious about + remember your answers")
+    iv.add_argument("--max", type=int, default=5, help="max questions to ask")
+    iv.set_defaults(func=cmd_interview)
 
     ed = sub.add_parser("encrypt-db",
                         help="encrypt existing memory.db content at rest (one-time)")
