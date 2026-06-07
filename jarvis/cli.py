@@ -473,7 +473,8 @@ def cmd_install_desktop(jarvis: Jarvis, args) -> int:
     print("Installed Jarvis on your desktop:")
     for m in made:
         print(f"  {m}")
-    print("\nDouble-click 'Jarvis' to launch the orb (talk), or 'Jarvis Eye' to show it your screen.")
+    print("\nDouble-click 'Jarvis' to open the app (text + voice + screen), "
+          "or 'Jarvis Eye' to show it your screen.")
     if args.startup:
         print("It will also start automatically when you log in.")
     return 0
@@ -788,9 +789,9 @@ def build_parser() -> argparse.ArgumentParser:
     ob.set_defaults(func=cmd_orb)
 
     idp = sub.add_parser("install-desktop",
-                         help="create Desktop/Start-Menu shortcuts for the orb")
+                         help="create Desktop/Start-Menu shortcuts for the app")
     idp.add_argument("--startup", action="store_true",
-                     help="also launch the orb automatically at login")
+                     help="also launch the app automatically at login")
     idp.set_defaults(func=cmd_install_desktop)
 
     li = sub.add_parser("listen", help="voice daemon (wake word -> STT -> reply -> TTS)")
