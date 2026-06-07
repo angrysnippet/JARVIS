@@ -441,12 +441,51 @@ class Jarvis:
     def pending_conflicts(self) -> list[dict]:
         return self.memory.pending_conflicts()
 
-    def end_session(self, extract: bool = False) -> dict | None:
-        result = None
-        if self._messages:
+    def persist_conversation(self) -> None:
+        """Flush the running transcript to the store NOW, keyed by session_id.
+        Safe to call after every turn — `log_conversation` upserts — so a crash
+        or a hard kill never loses the conversation. Best-effort."""
+        if not self._messages:
+            return
+        try:
             self.memory.log_conversation(
                 self.state.session_id, self.state.current_mode or "personal",
                 self._messages)
+        except Exception:
+            pass
+
+    def summarize_session(self, messages: list[dict] | None = None) -> str:
+        """One- or two-sentence recap of a conversation, for the History list and
+        for long-term recall. Best-effort; returns '' if it can't summarize."""
+        messages = messages if messages is not None else self._messages
+        exchanges = self._exchanges_from_messages(messages)
+        if not exchanges:
+            return ""
+        convo = "\n".join(f"User: {u}\nJarvis: {a}" for u, a in exchanges)[:4000]
+        system = ("Summarize this conversation in ONE or TWO sentences, in the "
+                  "third person, capturing what the user wanted and any decision "
+                  "or outcome. Be specific (names, topics). No preamble.")
+        try:
+            return self._completion_fn()(system, convo).strip()
+        except Exception:
+            return ""
+
+    def end_session(self, extract: bool = False) -> dict | None:
+        result = None
+        if self._messages:
+            # Generate a recap, store it on the conversation row AND as a
+            # recallable 'history' fact so future turns can surface "last time
+            # you…" suggestions through the normal recall path.
+            summary = self.summarize_session(self._messages)
+            self.memory.log_conversation(
+                self.state.session_id, self.state.current_mode or "personal",
+                self._messages, summary=summary)
+            if summary:
+                try:
+                    self.memory.remember(summary, category="history",
+                                         source="conversation")
+                except Exception:
+                    pass
             if extract:
                 result = self.extract_memories(self._messages)
         self._auto_reconcile()

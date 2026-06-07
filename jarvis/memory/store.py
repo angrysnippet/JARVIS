@@ -302,11 +302,15 @@ class MemoryStore:
     # --- conversations ---
     def log_conversation(self, session_id: str, mode: str, transcript: list[dict],
                          summary: str = "") -> None:
+        # Upsert by session_id so this can be called after EVERY turn (crash-safe
+        # persistence), not just at shutdown. An empty `summary` never wipes an
+        # existing one — the summary is written once at session end.
         self.conn.execute(
             "INSERT INTO conversations (session_id, mode, ended_at, summary, "
             "turn_count, raw_transcript) VALUES (?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(session_id) DO UPDATE SET ended_at=excluded.ended_at, "
-            "summary=excluded.summary, turn_count=excluded.turn_count, "
+            "summary=CASE WHEN excluded.summary != '' THEN excluded.summary "
+            "ELSE conversations.summary END, turn_count=excluded.turn_count, "
             "raw_transcript=excluded.raw_transcript",
             (session_id, mode, _now(), summary, len(transcript),
              json.dumps(transcript)),
@@ -336,6 +340,84 @@ class MemoryStore:
             return row["session_id"], json.loads(row["raw_transcript"])
         except json.JSONDecodeError:
             return None
+
+    @staticmethod
+    def _first_user_text(transcript: list[dict]) -> str:
+        """A short preview drawn from the first user message (fallback when a
+        conversation has no generated summary yet)."""
+        for m in transcript or []:
+            if m.get("role") != "user":
+                continue
+            c = m.get("content")
+            if isinstance(c, str) and c.strip():
+                return c.strip()
+            if isinstance(c, list):
+                for b in c:
+                    if isinstance(b, dict) and b.get("type") == "text" and b.get("text"):
+                        return b["text"].strip()
+        return ""
+
+    def list_conversations(self, limit: int = 50) -> list[dict]:
+        """Most-recent-first index of past conversations for the History view.
+        Each item: session_id, mode, ended_at, turn_count, summary, preview."""
+        rows = self.conn.execute(
+            "SELECT session_id, mode, ended_at, turn_count, summary, raw_transcript "
+            "FROM conversations WHERE turn_count > 0 "
+            "ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+        items = []
+        for r in rows:
+            try:
+                transcript = json.loads(r["raw_transcript"] or "[]")
+            except json.JSONDecodeError:
+                transcript = []
+            preview = (r["summary"] or "").strip() or self._first_user_text(transcript)
+            items.append({
+                "session_id": r["session_id"],
+                "mode": r["mode"],
+                "ended_at": r["ended_at"],
+                "turn_count": r["turn_count"],
+                "summary": (r["summary"] or "").strip(),
+                "preview": preview[:140],
+            })
+        return items
+
+    def get_conversation(self, session_id: str) -> dict | None:
+        """Full record for one session: metadata + the readable transcript."""
+        row = self.conn.execute(
+            "SELECT session_id, mode, started_at, ended_at, turn_count, summary, "
+            "raw_transcript FROM conversations WHERE session_id = ?", (session_id,)
+        ).fetchone()
+        if not row:
+            return None
+        try:
+            raw = json.loads(row["raw_transcript"] or "[]")
+        except json.JSONDecodeError:
+            raw = []
+        exchanges = []
+        for m in raw:
+            role = m.get("role")
+            if role not in ("user", "assistant"):
+                continue
+            c = m.get("content")
+            if isinstance(c, str):
+                text = c
+            elif isinstance(c, list):
+                text = " ".join(b.get("text", "") for b in c
+                                if isinstance(b, dict) and b.get("type") == "text")
+            else:
+                text = ""
+            if text and text.strip():
+                exchanges.append({"role": role, "text": text.strip()})
+        return {
+            "session_id": row["session_id"],
+            "mode": row["mode"],
+            "started_at": row["started_at"],
+            "ended_at": row["ended_at"],
+            "turn_count": row["turn_count"],
+            "summary": (row["summary"] or "").strip(),
+            "messages": exchanges,
+        }
 
     def close(self) -> None:
         self.conn.close()

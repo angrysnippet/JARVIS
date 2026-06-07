@@ -118,6 +118,7 @@ def cmd_team(jarvis: Jarvis, args) -> int:
 
 
 def cmd_chat(jarvis: Jarvis, args) -> int:
+    jarvis.state.new_session()   # a fresh history row for this chat session
     print("Jarvis chat. Type 'exit' or Ctrl-D to quit.\n")
     while True:
         try:

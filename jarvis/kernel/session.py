@@ -44,6 +44,13 @@ class JarvisSession:
                  on_event: Callable[[Event], None] | None = None,
                  daemon=None):
         self.jarvis = jarvis
+        # Each kernel = one interactive session: rotate to a fresh session id so
+        # this conversation is logged as its own history row (and the previous
+        # session's row is preserved, not overwritten).
+        try:
+            jarvis.state.new_session()
+        except Exception:
+            pass
         self._on_event = on_event or (lambda ev: None)
         self.daemon = daemon                 # voice components (mic/stt/tts), optional
         self.speak_enabled = False           # 🔊 toggle: speak typed replies too
@@ -160,6 +167,7 @@ class JarvisSession:
                 reply = reply or "(no reply)"
                 self.emit("assistant", text=reply,
                           mode=getattr(mode, "value", str(mode)))
+                self.jarvis.persist_conversation()   # crash-safe: save every turn
                 if speak or self.speak_enabled:
                     self._speak(reply)
             except Exception as e:
@@ -232,6 +240,22 @@ class JarvisSession:
         threading.Thread(target=self.see_screen, args=(question,),
                          daemon=True).start()
 
+    # --- history (past conversations, for the History view) ---
+    def history_list(self, limit: int = 50) -> list[dict]:
+        """Most-recent-first index of past conversations. Plain dicts so a UI
+        surface can render them directly."""
+        try:
+            return self.jarvis.memory.list_conversations(limit=limit)
+        except Exception:
+            return []
+
+    def history_get(self, session_id: str) -> dict | None:
+        """The full transcript + metadata for one past conversation."""
+        try:
+            return self.jarvis.memory.get_conversation(session_id)
+        except Exception:
+            return None
+
     # --- mode (explicit switch only; never from message content) ---
     def get_mode(self) -> str:
         return self.jarvis.mode_router.current().value
@@ -295,6 +319,7 @@ class JarvisSession:
         self.emit("proactive", kind=kind, text=text)
         try:    # keep it in the conversation so follow-ups have context
             self.jarvis._messages.append({"role": "assistant", "content": text})
+            self.jarvis.persist_conversation()
         except Exception:
             pass
         if self.speak_enabled:

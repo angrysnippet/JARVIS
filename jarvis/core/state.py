@@ -30,6 +30,17 @@ class State:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(self.data, indent=2), encoding="utf-8")
 
+    def new_session(self) -> str:
+        """Mint a fresh session id (a new conversation). Called at the start of
+        each interactive session so every session is logged as its OWN history
+        row instead of upserting over the previous one. Rotating at the START
+        (not the end) is crash-safe: a session that dies without a clean shutdown
+        keeps its already-persisted row, because the next launch takes a new id."""
+        self.data["session_id"] = "ses_" + uuid.uuid4().hex[:10]
+        self.data["session_started_at"] = _now_iso()
+        self.save()
+        return self.data["session_id"]
+
     # --- accessors ---
     @property
     def session_id(self) -> str:

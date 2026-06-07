@@ -89,6 +89,18 @@ class _Api:
             self.session.stop_speaking()
         return True
 
+    def history_list(self, limit: int = 50):
+        """Past conversations (most recent first) for the History panel."""
+        if self.session:
+            return self.session.history_list(int(limit or 50))
+        return []
+
+    def history_get(self, session_id: str):
+        """Full transcript of one past conversation."""
+        if self.session and session_id:
+            return self.session.history_get(session_id)
+        return None
+
 
 def _tray_image():
     """A small blue orb for the tray icon (PIL Image)."""
