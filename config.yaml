@@ -30,6 +30,11 @@ brain:
   # Local-first: use the free Ollama brain when it's reachable, and fall back to
   # the cloud (Claude) only if Ollama isn't running. Set false to always use cloud.
   prefer_local: true
+  # Frontier opt-in (Decision #3): which tasks use the cloud brain WHEN an
+  # ANTHROPIC_API_KEY is set. 'chat' routes the orb/app's main conversation to
+  # Claude too (better reasoning + reliable multi-step/computer use). No key =
+  # everything stays local + free regardless of this list.
+  cloud_for: [audit, team, week, chat]
 
 context:
   token_budget: 12000        # target context size for Personal mode

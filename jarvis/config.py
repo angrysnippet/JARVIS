@@ -103,7 +103,28 @@ class Config:
         (self.workspace_dir / "temp").mkdir(exist_ok=True)
 
 
+def _load_dotenv() -> None:
+    """Load KEY=VALUE lines from a local .env into the environment (without
+    overriding already-set vars). Keeps secrets like ANTHROPIC_API_KEY out of
+    config.yaml and out of any chat — the file is git-ignored."""
+    env_path = PROJECT_ROOT / ".env"
+    if not env_path.exists():
+        return
+    try:
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            key, value = key.strip(), value.strip().strip('"').strip("'")
+            if key:
+                os.environ.setdefault(key, value)
+    except OSError:
+        pass
+
+
 def load_config(path: Path | str | None = None) -> Config:
+    _load_dotenv()
     cfg_path = Path(path) if path else DEFAULT_CONFIG_PATH
     raw: dict = {}
     if cfg_path.exists():
