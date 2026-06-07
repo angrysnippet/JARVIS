@@ -204,7 +204,8 @@ class Jarvis:
             timeout=wf.get("timeout_seconds", 20),
             max_chars=wf.get("max_chars", 12000),
         )
-        return ToolRegistry(fs, web, self.audit, self.confirm_fn, mode=mode.value)
+        return ToolRegistry(fs, web, self.audit, self.confirm_fn, mode=mode.value,
+                            vision_fn=self.see_screen)
 
     # --- playbooks (Phase 4) ---
     def playbooks(self) -> dict[str, Playbook]:

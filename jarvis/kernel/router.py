@@ -37,7 +37,9 @@ _TOOL_SIGNALS = re.compile(
     r"file|folder|directory|read|write|save|create|spreadsheet|excel|xlsx|"
     r"powerpoint|pptx|deck|slide|download|fetch|scrape|browser_\w+|"
     r"source|your code|your own|yourself|rewrite|refactor|improve|"
-    r"architecture|codebase|\w*_source)\b",
+    r"architecture|codebase|\w*_source|"
+    r"mouse|keyboard|cursor|pointer|type|press|scroll|computer|desktop|"
+    r"screen|app|window|control)\b",
     re.IGNORECASE)
 
 

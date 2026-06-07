@@ -13,6 +13,7 @@ from typing import Callable
 from ..config import PROJECT_ROOT
 from .audit import AuditLog
 from .browser import BrowserTool
+from .computer import ComputerTool
 from .filesystem import FileSystemTool, PathNotAllowed
 from .pptx_tool import PptxTool
 from .selfcode import SelfCodeTool
@@ -40,14 +41,17 @@ class ToolRegistry:
 
     def __init__(self, fs: FileSystemTool, web: WebTool, audit: AuditLog,
                  confirm_fn: Callable[[str, dict], bool] | None = None,
-                 mode: str = "personal"):
+                 mode: str = "personal",
+                 vision_fn: Callable[[str], str] | None = None):
         self.fs = fs
         self.web = web
         self.audit = audit
         self.confirm_fn = confirm_fn or (lambda name, args: True)
         self.mode = mode
+        self.vision_fn = vision_fn      # look_at_screen(question)->description, optional
         self.browser = BrowserTool(workspace=fs.workspace)
         self.shell = ShellTool(workspace=fs.workspace)
+        self.computer = ComputerTool(workspace=fs.workspace)
         # Self-knowledge / self-editing: scoped to the project, backups under data/.
         self.selfcode = SelfCodeTool(PROJECT_ROOT, fs.workspace.parent / "self_backups")
         self._tools: dict[str, Tool] = {}
@@ -144,6 +148,38 @@ class ToolRegistry:
             },
             handler=lambda a: self.selfcode.search_source(a["query"], a.get("max_hits", 40)),
         ))
+
+        # --- Computer "eyes" (read-only): see the desktop + pointer. Acting
+        # (mouse/keyboard) is in the destructive block below.
+        self._register(Tool(
+            name="screen_size",
+            description="Return the desktop resolution as WIDTHxHEIGHT. Use before "
+                        "moving/clicking the mouse so coordinates are in range.",
+            input_schema={"type": "object", "properties": {}},
+            handler=lambda a: self.computer.screen_size(),
+        ))
+
+        self._register(Tool(
+            name="screen_grab",
+            description="Save a screenshot of the whole desktop to a workspace path.",
+            input_schema={
+                "type": "object",
+                "properties": {"path": {"type": "string", "default": "screen.png"}},
+            },
+            handler=lambda a: self.computer.screen_grab(a.get("path", "screen.png")),
+        ))
+
+        if self.vision_fn is not None:
+            self._register(Tool(
+                name="look_at_screen",
+                description="Look at the current screen and describe it (and answer a "
+                            "question about it). Use to find what to click before acting.",
+                input_schema={
+                    "type": "object",
+                    "properties": {"question": {"type": "string"}},
+                },
+                handler=lambda a: self.vision_fn(a.get("question") or None),
+            ))
 
         # --- Browser "hands": drive a real Chromium across calls. navigate/read/
         # links are read-only (any mode); click/type/screenshot have side effects
@@ -283,6 +319,71 @@ class ToolRegistry:
                     "required": ["path", "content"],
                 },
                 handler=lambda a: self.fs.write_file(a["path"], a["content"]),
+                destructive=True,
+            ))
+
+            # --- Computer "hands": control the real mouse + keyboard to operate
+            # ANY app. Highest-risk -- destructive, personal-mode only, gated by
+            # the 🛡 permission system and audited.
+            self._register(Tool(
+                name="mouse_move",
+                description="Move the mouse pointer to absolute screen pixel (x, y).",
+                input_schema={
+                    "type": "object",
+                    "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}},
+                    "required": ["x", "y"],
+                },
+                handler=lambda a: self.computer.mouse_move(a["x"], a["y"]),
+                destructive=True,
+            ))
+            self._register(Tool(
+                name="mouse_click",
+                description="Click the mouse (optionally move to x,y first). "
+                            "button=left|right|middle; double=true for double-click.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "x": {"type": "integer"}, "y": {"type": "integer"},
+                        "button": {"type": "string", "default": "left"},
+                        "double": {"type": "boolean", "default": False},
+                    },
+                },
+                handler=lambda a: self.computer.mouse_click(
+                    a.get("x"), a.get("y"), a.get("button", "left"), a.get("double", False)),
+                destructive=True,
+            ))
+            self._register(Tool(
+                name="mouse_scroll",
+                description="Scroll the mouse wheel. dy negative = down, positive = up.",
+                input_schema={
+                    "type": "object",
+                    "properties": {"dy": {"type": "integer", "default": -3},
+                                   "dx": {"type": "integer", "default": 0}},
+                },
+                handler=lambda a: self.computer.mouse_scroll(a.get("dy", -3), a.get("dx", 0)),
+                destructive=True,
+            ))
+            self._register(Tool(
+                name="type_text",
+                description="Type text via the keyboard into whatever app is focused.",
+                input_schema={
+                    "type": "object",
+                    "properties": {"text": {"type": "string"}},
+                    "required": ["text"],
+                },
+                handler=lambda a: self.computer.type_text(a["text"]),
+                destructive=True,
+            ))
+            self._register(Tool(
+                name="press_key",
+                description="Press a key or combo, e.g. 'enter', 'ctrl+c', 'alt+tab', "
+                            "'win+r'. Use for shortcuts and navigation.",
+                input_schema={
+                    "type": "object",
+                    "properties": {"keys": {"type": "string"}},
+                    "required": ["keys"],
+                },
+                handler=lambda a: self.computer.press_key(a["keys"]),
                 destructive=True,
             ))
 
