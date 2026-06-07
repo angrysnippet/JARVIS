@@ -154,6 +154,18 @@
   #shield.ask    { color: var(--muted); }
   #shield.always { color: #34d399; border-color: #34d399; }
   #shield.off    { color: #ef4444; border-color: #ef4444; }
+
+  /* capability offer ("want me to ...?") */
+  .row.offer .bubble {
+    background: #102a22; border: 1px solid #34d399; border-left: 3px solid #34d399;
+  }
+  .offer-actions { margin-top: 8px; display: flex; gap: 8px; }
+  .offer-actions button {
+    border: none; border-radius: 8px; padding: 5px 14px; cursor: pointer; font: inherit;
+    font-size: 13px;
+  }
+  .offer-yes { background: #34d399; color: #04221a; font-weight: 600; }
+  .offer-no  { background: #1f2937; color: var(--text); }
 </style>
 </head>
 <body>
@@ -296,6 +308,29 @@
       case "action_policy":
         setShield(ev.policy);
         break;
+      case "suggest": {
+        setStatus("");
+        const row = document.createElement("div");
+        row.className = "row offer";
+        const b = document.createElement("div");
+        b.className = "bubble";
+        const q = document.createElement("div");
+        q.textContent = ev.offer;
+        const acts = document.createElement("div");
+        acts.className = "offer-actions";
+        const yes = document.createElement("button");
+        yes.className = "offer-yes"; yes.textContent = ev.label || "Yes";
+        const no = document.createElement("button");
+        no.className = "offer-no"; no.textContent = "No";
+        const close = () => { yes.disabled = true; no.disabled = true; };
+        yes.onclick = () => { close(); window.pywebview.api.accept(); };
+        no.onclick = () => { close(); window.pywebview.api.decline(); };
+        acts.appendChild(yes); acts.appendChild(no);
+        b.appendChild(q); b.appendChild(acts);
+        row.appendChild(b); transcript.appendChild(row); scrollDown();
+        setBusy(false);
+        break;
+      }
       case "mode":
         setModePill(ev.mode);
         addBubble("notice", "Switched to " + (ev.mode === "pure"

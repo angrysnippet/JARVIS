@@ -185,7 +185,14 @@ class JarvisOrb:
 
     # --- actions ---
     def activate(self):
-        if self.busy or self.state == "loading":
+        if self.state == "loading":
+            return
+        # If Jarvis just offered a capability, a click means "yes, do it".
+        if self.session.has_pending:
+            self.caption = "On it..."
+            self.session.accept()
+            return
+        if self.busy:
             return
         if not self.session.has_voice:
             self.caption = "No mic — use 'Type to Jarvis' (right-click)."
@@ -255,6 +262,9 @@ class JarvisOrb:
             self.caption = f"Jarvis: {(ev.get('text') or '')[:160]}"
             self.state, self.busy = "speaking", False
             threading.Timer(1.2, self._to_idle).start()
+        elif t == "suggest":
+            self.busy, self.state = False, "idle"
+            self.caption = f"{ev.get('offer','')}  (click = yes)"
         elif t == "proactive":
             kind = "Briefing" if ev.get("kind") == "briefing" else "Reminder"
             self.caption = f"[{kind}] {(ev.get('text') or '')[:150]}"

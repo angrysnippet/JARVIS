@@ -72,6 +72,17 @@ class _Api:
             return self.session.set_action_policy(policy)
         return policy
 
+    def accept(self):
+        """Run the capability Jarvis just offered."""
+        if self.session:
+            self.session.accept()
+        return True
+
+    def decline(self):
+        if self.session:
+            self.session.decline()
+        return True
+
     def stop(self):
         """Stop whatever Jarvis is saying."""
         if self.session:

@@ -20,6 +20,7 @@ Event contract (the dicts passed to `on_event`):
   {"type": "assistant", "text": str, "mode": str}      # the final reply (authoritative)
   {"type": "notice",    "text": str}                   # a muted system line
   {"type": "proactive", "kind": "briefing"|"reminder", "text": str}  # Jarvis initiates
+  {"type": "suggest",   "kind": str, "label": str, "offer": str}  # offers a capability
   {"type": "mode",      "mode": "personal"|"pure"}     # mode switched (explicit)
   {"type": "error",     "text": str}
   {"type": "ready",     "greeting": str, "voice": bool, "mode": str}  # warm-up finished
@@ -51,6 +52,7 @@ class JarvisSession:
         self._turn_lock = threading.Lock()   # serialize turns; one brain at a time
         self._warmed = False
         self._scheduler = None               # proactive scheduler, started on demand
+        self._pending = None                 # a capability Jarvis offered, awaiting accept()
 
     @property
     def has_voice(self) -> bool:
@@ -118,14 +120,31 @@ class JarvisSession:
         threading.Thread(target=work, daemon=True).start()
 
     # --- the one input path ---
-    def submit(self, text: str, *, speak: bool = False) -> None:
+    def submit(self, text: str, *, speak: bool = False, offer: bool = True) -> None:
         """Run one turn synchronously, emitting events as it goes. All input
         sources (text, voice, triggers) funnel through here. ``speak`` (or the
-        🔊 toggle) reads the reply aloud."""
+        🔊 toggle) reads the reply aloud.
+
+        ``offer``: when a message clearly needs a capability (screen, web,
+        computer), Jarvis OFFERS it instead of answering blind ("Want me to look
+        at your screen?") and waits for accept(); set offer=False to skip that."""
         text = (text or "").strip()
         if not text:
             return
         self.stop_speaking()                 # cut off any in-progress reply
+
+        if offer:
+            from ..core.suggest import suggest
+            sug = suggest(text)
+            if sug is not None:
+                self._pending = {"kind": sug.kind, "query": text, "speak": speak}
+                self.emit("user", text=text)
+                self.emit("suggest", kind=sug.kind, label=sug.label, offer=sug.offer)
+                if speak or self.speak_enabled:
+                    self._speak(sug.offer)
+                return
+        self._pending = None
+
         with self._turn_lock:
             self.emit("user", text=text)
             self.emit("status", state="thinking", text="Thinking...")
@@ -150,6 +169,28 @@ class JarvisSession:
         """Non-blocking submit — for UI threads that must not stall."""
         threading.Thread(target=self.submit, args=(text,),
                          kwargs={"speak": speak}, daemon=True).start()
+
+    # --- capability offers (Jarvis suggests the right feature itself) ---
+    @property
+    def has_pending(self) -> bool:
+        return self._pending is not None
+
+    def accept(self) -> None:
+        """Run the capability Jarvis just offered (screen / web / computer)."""
+        p, self._pending = self._pending, None
+        if not p:
+            return
+
+        def work():
+            if p["kind"] == "vision":
+                self.see_screen(p["query"])
+            else:   # search / computer -> a normal turn with tools attached
+                self.submit(p["query"], speak=p["speak"], offer=False)
+        threading.Thread(target=work, daemon=True).start()
+
+    def decline(self) -> None:
+        self._pending = None
+        self.emit("notice", text="Okay - tell me how you'd like to proceed.")
 
     # --- voice input (mic -> STT -> the same submit path) ---
     def listen_once(self) -> None:
