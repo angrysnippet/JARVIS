@@ -13,7 +13,9 @@ Event contract (the dicts passed to `on_event`):
                                                        #   by the kernel so ALL
                                                        #   surfaces render it the
                                                        #   same way)
-  {"type": "status",    "state": "thinking"|"tool"|"progress"|"listening"|"looking", "text": str}
+  {"type": "status",    "state": "thinking"|"progress"|"listening"|"looking", "text": str}
+  {"type": "tool",      "name": str, "args": dict}     # Jarvis ran a tool (action log)
+  {"type": "action_policy", "policy": "ask"|"always"|"off"}  # 🛡 permission changed
   {"type": "delta",     "text": str}                   # a streamed token chunk
   {"type": "assistant", "text": str, "mode": str}      # the final reply (authoritative)
   {"type": "notice",    "text": str}                   # a muted system line
@@ -44,6 +46,8 @@ class JarvisSession:
         self._on_event = on_event or (lambda ev: None)
         self.daemon = daemon                 # voice components (mic/stt/tts), optional
         self.speak_enabled = False           # 🔊 toggle: speak typed replies too
+        self.action_policy = "ask"           # 🛡 ask | always | off (computer actions)
+        self._ui_confirm = lambda name, args: False   # surface-supplied confirm UI
         self._turn_lock = threading.Lock()   # serialize turns; one brain at a time
         self._warmed = False
         self._scheduler = None               # proactive scheduler, started on demand
@@ -58,8 +62,27 @@ class JarvisSession:
         self._on_event = fn
 
     def set_confirm(self, fn: Callable[[str, dict], bool]) -> None:
-        """Surfaces supply their own confirm UI for destructive tools."""
-        self.jarvis.confirm_fn = fn
+        """Surfaces supply their own confirm UI for destructive tools. We wrap it
+        in a permission gate (Ask / Always / Off) so the user controls when Jarvis
+        may act on the computer ('whenever I allow')."""
+        self._ui_confirm = fn
+        self.jarvis.confirm_fn = self._confirm_gate
+
+    def set_action_policy(self, policy: str) -> str:
+        """ask = confirm each action (default); always = allow freely this run;
+        off = refuse all destructive actions."""
+        if policy in ("ask", "always", "off"):
+            self.action_policy = policy
+            self.emit("action_policy", policy=policy)
+        return self.action_policy
+
+    def _confirm_gate(self, name: str, args: dict) -> bool:
+        if self.action_policy == "off":
+            self.emit("notice", text=f"Blocked {name} (actions are off — turn on 🛡 to allow).")
+            return False
+        if self.action_policy == "always":
+            return True
+        return self._ui_confirm(name, args)
 
     def emit(self, type: str, **data: Any) -> None:
         try:
@@ -83,7 +106,7 @@ class JarvisSession:
             greeting = (f"Hello {name}. How can I help?" if name
                         else "Hello. I'm Jarvis - how can I help?")
             self.emit("ready", greeting=greeting, voice=self.has_voice,
-                      mode=self.get_mode())
+                      mode=self.get_mode(), action_policy=self.action_policy)
             # load the model into VRAM now (keep_alive holds it) so the first real
             # turn skips the ~6s cold-load. Best-effort; first turn surfaces errors.
             try:
@@ -110,8 +133,7 @@ class JarvisSession:
                 reply, mode = self.jarvis.ask(
                     text,
                     on_text=lambda d: self.emit("delta", text=d),
-                    on_tool=lambda n, a: self.emit(
-                        "status", state="tool", text=f"using {n}"),
+                    on_tool=lambda n, a: self.emit("tool", name=n, args=a),
                     on_progress=lambda m: self.emit(
                         "status", state="progress", text=m),
                     keep_history=True,

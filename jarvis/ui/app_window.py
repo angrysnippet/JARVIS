@@ -66,6 +66,12 @@ class _Api:
             return self.session.set_mode(mode)
         return mode
 
+    def set_action_policy(self, policy: str):
+        """🛡 — ask / always / off for computer actions."""
+        if self.session:
+            return self.session.set_action_policy(policy)
+        return policy
+
     def stop(self):
         """Stop whatever Jarvis is saying."""
         if self.session:

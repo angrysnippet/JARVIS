@@ -174,12 +174,25 @@ All of it logs to `data/journal.jsonl`. **The 30-day test:** after a month, ask 
 
 ## 5. Getting work done (the hands)
 
-In `chat` or `ask`, Jarvis can take real actions. It will ask for confirmation before
-anything destructive.
+Just ask in the app (or `chat`/`ask`) and Jarvis can act on your computer:
 
-- **Browse the web:** "Open example.com and tell me the heading" → drives a real browser.
+- **Search the web:** "Search the web for the SHMP market size" → it runs a real search
+  and answers with sources.
+- **Browse:** "Open example.com and tell me the heading" → drives a real browser.
 - **Run code / commands:** "Use run_python to compute the stddev of [2,4,4,5]" or
-  "run `git status`" → executes on your machine (confirm-gated, with a safety blocklist).
+  "run `git status`" → executes on your machine (with a safety blocklist).
+- **Files & documents:** read/write files, create real Excel/PowerPoint (see below).
+
+### Permission & visibility ("whenever I allow")
+You control when Jarvis may act, via the **🛡 button** in the app:
+- **Ask** (default) — it asks permission before each action that changes anything
+  (running commands, clicking/typing in the browser, writing files). Read-only things
+  like web search just run.
+- **Always** — allow freely for this session (handy during a focused task).
+- **Off** — Jarvis won't run any action; it'll say it was blocked.
+
+Every action Jarvis runs shows up in the chat as a **🔧 log line** (e.g.
+`🔧 web_search(query="…")`), so you always see exactly what it did.
 - **Files & documents:** read/write files, create real Excel (`.xlsx`) and PowerPoint
   (`.pptx`) in `data/workspace/`.
 
