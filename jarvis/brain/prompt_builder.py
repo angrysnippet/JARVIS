@@ -44,6 +44,18 @@ class PromptBuilder:
         if learned:
             static += f"\n\n# What Jarvis has learned about Aditya\n\n{learned}"
 
+        # Self-knowledge: Jarvis can inspect and improve its OWN source code.
+        static += (
+            "\n\n# Your own codebase\n"
+            "You are a Python app whose source you can read and edit. Use "
+            "list_source / read_source / search_source to explore yourself, and "
+            "write_source to change yourself (it backs up the original and asks "
+            "permission). Your design is documented in SELF_ARCHITECTURE.md and "
+            "UNIFIED_PLATFORM_PLAN.md at the project root. When improving yourself: "
+            "read the relevant files first, make small focused edits, keep the code "
+            "valid, and tell Aditya to run the smoke tests (scripts/smoke_*.py) to "
+            "verify. Never edit data/ or secrets.")
+
         blocks: list[dict] = [
             {
                 "type": "text",

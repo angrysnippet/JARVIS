@@ -6,6 +6,7 @@ data/*.log
 data/state.json
 data/reminders.jsonl
 data/workspace/
+data/self_backups/
 
 # Temp / scratch
 .jarvis_exec_*.py

@@ -10,10 +10,12 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
+from ..config import PROJECT_ROOT
 from .audit import AuditLog
 from .browser import BrowserTool
 from .filesystem import FileSystemTool, PathNotAllowed
 from .pptx_tool import PptxTool
+from .selfcode import SelfCodeTool
 from .shell import ShellTool
 from .web import WebTool
 from .xlsx_tool import XlsxTool
@@ -46,6 +48,8 @@ class ToolRegistry:
         self.mode = mode
         self.browser = BrowserTool(workspace=fs.workspace)
         self.shell = ShellTool(workspace=fs.workspace)
+        # Self-knowledge / self-editing: scoped to the project, backups under data/.
+        self.selfcode = SelfCodeTool(PROJECT_ROOT, fs.workspace.parent / "self_backups")
         self._tools: dict[str, Tool] = {}
         self._build()
 
@@ -100,6 +104,45 @@ class ToolRegistry:
                 "required": ["query"],
             },
             handler=lambda a: self.web.search(a["query"], a.get("max_results", 5)),
+        ))
+
+        # --- Self-knowledge: Jarvis can read/search its OWN source (read-only,
+        # any mode). Editing (write_source) is in the destructive block below.
+        self._register(Tool(
+            name="list_source",
+            description="List files/folders in Jarvis's own source tree (the app's "
+                        "project root). Use to explore how Jarvis itself is built.",
+            input_schema={
+                "type": "object",
+                "properties": {"path": {"type": "string", "default": ".",
+                                        "description": "Project-relative dir, e.g. 'jarvis/kernel'."}},
+            },
+            handler=lambda a: self.selfcode.list_source(a.get("path", ".")),
+        ))
+
+        self._register(Tool(
+            name="read_source",
+            description="Read one of Jarvis's own source files (project-relative "
+                        "path, e.g. 'jarvis/kernel/session.py'). Read-only.",
+            input_schema={
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+            },
+            handler=lambda a: self.selfcode.read_source(a["path"]),
+        ))
+
+        self._register(Tool(
+            name="search_source",
+            description="Search Jarvis's own source for a string and return "
+                        "file:line matches. Use to find where something is implemented.",
+            input_schema={
+                "type": "object",
+                "properties": {"query": {"type": "string"},
+                               "max_hits": {"type": "integer", "default": 40}},
+                "required": ["query"],
+            },
+            handler=lambda a: self.selfcode.search_source(a["query"], a.get("max_hits", 40)),
         ))
 
         # --- Browser "hands": drive a real Chromium across calls. navigate/read/
@@ -240,6 +283,26 @@ class ToolRegistry:
                     "required": ["path", "content"],
                 },
                 handler=lambda a: self.fs.write_file(a["path"], a["content"]),
+                destructive=True,
+            ))
+
+            # --- Self-editing: rewrite/improve Jarvis's OWN source. Destructive
+            # (gated by the 🛡 permission system); always backs up the original
+            # first. Supervised self-improvement, not autonomous rewriting.
+            self._register(Tool(
+                name="write_source",
+                description="Edit one of Jarvis's own source files (project-relative "
+                            "path). Overwrites the whole file; the original is backed "
+                            "up automatically. Make focused changes and keep code valid.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "content": {"type": "string"},
+                    },
+                    "required": ["path", "content"],
+                },
+                handler=lambda a: self.selfcode.write_source(a["path"], a["content"]),
                 destructive=True,
             ))
 

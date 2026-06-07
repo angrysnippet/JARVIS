@@ -35,7 +35,9 @@ _TOOL_SIGNALS = re.compile(
     r"navigate|open (the )?(site|page|browser|url|link)|click|screenshot|"
     r"run|execute|python|shell|command|script|compute|calculate|"
     r"file|folder|directory|read|write|save|create|spreadsheet|excel|xlsx|"
-    r"powerpoint|pptx|deck|slide|download|fetch|scrape|browser_\w+)\b",
+    r"powerpoint|pptx|deck|slide|download|fetch|scrape|browser_\w+|"
+    r"source|your code|your own|yourself|rewrite|refactor|improve|"
+    r"architecture|codebase|\w*_source)\b",
     re.IGNORECASE)
 
 
