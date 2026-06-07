@@ -1,0 +1,12 @@
+# Phase 5 voice extras — install only for microphone input.
+#   pip install -r requirements-voice.txt
+#
+# TTS works WITHOUT these on Windows (System.Speech / SAPI fallback). These
+# enable microphone capture, wake word, and local STT. Verified working on
+# Python 3.14 (faster-whisper pulls onnxruntime, which openwakeword also uses).
+# STT runs on CPU by default (int8); set voice.stt.device: cuda for GPU.
+
+sounddevice>=0.4.6        # microphone capture (Layer 1)
+openwakeword>=0.6.0       # wake word detection (Layer 2) — "Hey Jarvis"
+faster-whisper>=1.0.0     # speech-to-text (Layer 3)
+# piper-tts                # optional: better local TTS than SAPI (Layer 10)

@@ -1,0 +1,144 @@
+# Company brief — Aditya's placement/outreach research playbook (Task 2).
+# Reuses the existing engine: free web_search (DuckDuckGo) + llm_analysis +
+# write_file. No new tools, no setup. Produces a one-page brief before outreach.
+
+name: company_brief
+version: 1.0
+description: >
+  One-page research brief on a company before recruiter outreach or applying:
+  what they do, why it fits Aditya, eligibility/hiring criteria, recent news,
+  and a concrete outreach angle.
+complexity: 5
+
+trigger_phrases:
+  - "brief me on {company_name}"
+  - "company brief for {company_name}"
+  - "research {company_name}"
+  - "tell me about {company_name}"
+  - "should I apply to {company_name}"
+
+inputs:
+  required:
+    - name: company_name
+      type: string
+      description: The company to research
+  optional:
+    - name: role
+      type: string
+      default: software / quant / data roles
+      description: Role family Aditya is targeting there
+
+context_required:
+  - tag: Aditya background skills quant AI eligibility
+
+steps:
+  - id: 1
+    name: overview
+    type: tool_chain
+    on_failure: skip
+    actions:
+      - tool: web_search
+        query: "{company_name} company what they do products services business model"
+    expected_output:
+      - what_they_do
+      - industry
+      - size_or_stage
+
+  - id: 2
+    name: hiring
+    type: tool_chain
+    on_failure: skip
+    actions:
+      - tool: web_search
+        query: "{company_name} careers hiring process eligibility criteria {role}"
+      - tool: web_search
+        query: "{company_name} interview process for freshers requirements"
+    expected_output:
+      - roles_hiring
+      - eligibility_criteria
+      - hiring_process_notes
+
+  - id: 3
+    name: recent
+    type: tool_chain
+    on_failure: skip
+    actions:
+      - tool: web_search
+        query: "{company_name} news 2026 funding revenue growth hiring expansion"
+    expected_output:
+      - recent_developments
+      - signals
+
+  - id: 4
+    name: synthesis
+    type: llm_analysis
+    on_failure: abort
+    prompt: >
+      Write a tight one-page brief on {company_name} to prepare Aditya (IIT Roorkee
+      engineer targeting quant finance + AI systems; involved in placement coord)
+      for outreach / an application for {role}. Be direct, quantify where the
+      research supports it, and DO NOT invent facts — if the research below is thin
+      on a point, say "not found in research" rather than guessing.
+
+      Research gathered:
+      - Overview: {from_step_1.raw}
+      - Hiring/eligibility: {from_step_2.raw}
+      - Recent news: {from_step_3.raw}
+
+      Produce: a crisp summary of what they do; an honest read on whether/how Aditya
+      fits; the eligibility/hiring criteria you found; recent signals worth knowing;
+      one concrete outreach angle; and any red flags.
+    expected_output:
+      - what_they_do
+      - fit_for_aditya
+      - eligibility
+      - recent_signals
+      - outreach_angle
+      - red_flags
+
+  - id: 5
+    name: report_generation
+    type: tool_chain
+    on_failure: abort
+    actions:
+      - tool: write_file
+        path: "outputs/{company_name}_brief.md"
+        content: |
+          # Company Brief — {company_name}
+
+          _Prepared for outreach / application. Target role family: {role}._
+
+          ## What they do
+          {from_step_4.what_they_do}
+
+          ## Fit for Aditya
+          {from_step_4.fit_for_aditya}
+
+          ## Eligibility / hiring criteria
+          {from_step_4.eligibility}
+
+          ## Recent signals
+          {from_step_4.recent_signals}
+
+          ## Outreach angle
+          {from_step_4.outreach_angle}
+
+          ## Red flags
+          {from_step_4.red_flags}
+
+          ---
+          _Sources (raw research):_
+          - Overview: {from_step_1.raw}
+          - Hiring: {from_step_2.raw}
+          - News: {from_step_3.raw}
+
+output:
+  spoken_summary: |
+    Brief ready for {company_name}. Outreach angle: {from_step_4.outreach_angle}.
+    Saved to outputs/{company_name}_brief.md.
+  artifacts:
+    - "outputs/{company_name}_brief.md"
+
+last_used: null
+success_count: 0
+failure_count: 0

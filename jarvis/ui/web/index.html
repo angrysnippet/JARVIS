@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jarvis</title>
+<style>
+  :root {
+    --bg: #0b0f17;
+    --panel: #111827;
+    --panel-2: #0e1422;
+    --line: #1f2937;
+    --text: #e5e7eb;
+    --muted: #94a3b8;
+    --me: #2563eb;
+    --me-2: #1d4ed8;
+    --accent: #38bdf8;
+    --accent-2: #818cf8;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%;
+    background: var(--bg); color: var(--text);
+    font-family: "Segoe UI", system-ui, sans-serif;
+    overflow: hidden;
+  }
+  #app { display: flex; flex-direction: column; height: 100vh; }
+
+  /* header */
+  header {
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px 16px; border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #0e1422, #0b0f17);
+    -webkit-app-region: drag;
+  }
+  .orb {
+    width: 30px; height: 30px; border-radius: 50%;
+    background: radial-gradient(circle at 30% 30%, var(--accent), var(--accent-2) 70%, #1e1b4b);
+    box-shadow: 0 0 16px rgba(56,189,248,.55);
+    animation: pulse 3.2s ease-in-out infinite;
+  }
+  .orb.busy { animation: pulse 1s ease-in-out infinite; }
+  @keyframes pulse {
+    0%,100% { transform: scale(1);    box-shadow: 0 0 14px rgba(56,189,248,.5); }
+    50%     { transform: scale(1.08); box-shadow: 0 0 22px rgba(129,140,248,.8); }
+  }
+  header .title { font-weight: 600; letter-spacing: .3px; }
+  header .sub { color: var(--muted); font-size: 12px; }
+  header .spacer { flex: 1; }
+  #modePill {
+    -webkit-app-region: no-drag; cursor: pointer; font-size: 11px;
+    padding: 5px 11px; border-radius: 999px; font-weight: 600;
+    border: 1px solid var(--line); background: #0b1220; color: var(--muted);
+  }
+  #modePill.personal { color: var(--accent); border-color: var(--accent); }
+  #modePill.pure { color: #f59e0b; border-color: #f59e0b; }
+
+  /* transcript */
+  #transcript {
+    flex: 1; overflow-y: auto; padding: 18px 16px;
+    display: flex; flex-direction: column; gap: 12px;
+    scroll-behavior: smooth;
+  }
+  #transcript::-webkit-scrollbar { width: 8px; }
+  #transcript::-webkit-scrollbar-thumb { background: #1f2937; border-radius: 4px; }
+
+  .row { display: flex; }
+  .row.me { justify-content: flex-end; }
+  .bubble {
+    max-width: 78%; padding: 10px 13px; border-radius: 14px;
+    line-height: 1.45; font-size: 14.5px; white-space: pre-wrap; word-wrap: break-word;
+  }
+  .row.me .bubble {
+    background: linear-gradient(180deg, var(--me), var(--me-2));
+    color: #fff; border-bottom-right-radius: 4px;
+  }
+  .row.jarvis .bubble {
+    background: var(--panel); border: 1px solid var(--line);
+    border-bottom-left-radius: 4px;
+  }
+  .row.jarvis.error .bubble { border-color: #7f1d1d; background: #1b1112; color: #fecaca; }
+
+  /* status / thinking line */
+  #status {
+    min-height: 18px; padding: 0 18px 6px; color: var(--muted);
+    font-size: 12.5px; display: flex; align-items: center; gap: 8px;
+  }
+  #status .dots span {
+    display: inline-block; width: 5px; height: 5px; margin-right: 3px;
+    background: var(--accent); border-radius: 50%; opacity: .4;
+    animation: blink 1.2s infinite;
+  }
+  #status .dots span:nth-child(2) { animation-delay: .2s; }
+  #status .dots span:nth-child(3) { animation-delay: .4s; }
+  @keyframes blink { 0%,100% { opacity:.3 } 50% { opacity:1 } }
+
+  /* composer */
+  #composer {
+    display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line);
+    background: var(--panel-2);
+  }
+  #input {
+    flex: 1; resize: none; max-height: 120px; min-height: 42px;
+    padding: 11px 13px; border-radius: 12px;
+    background: #0b1220; color: var(--text);
+    border: 1px solid var(--line); font: inherit; font-size: 14.5px;
+    outline: none;
+  }
+  #input:focus { border-color: var(--accent); }
+  button.send {
+    width: 44px; border: none; border-radius: 12px; cursor: pointer;
+    background: linear-gradient(180deg, var(--me), var(--me-2)); color: #fff;
+    font-size: 18px;
+  }
+  button.send:disabled { opacity: .5; cursor: default; }
+  .hint { text-align:center; color: var(--muted); font-size: 11px; padding: 4px 0 8px; }
+
+  /* action row: voice / screen / speak */
+  #actions { display: flex; gap: 8px; padding: 8px 12px 0; }
+  .act {
+    flex: 1; height: 40px; border: 1px solid var(--line); border-radius: 10px;
+    background: #0b1220; color: var(--text); font-size: 17px; cursor: pointer;
+    transition: background .15s, border-color .15s;
+  }
+  .act:hover { border-color: var(--accent); }
+  .act:disabled { opacity: .4; cursor: default; }
+  .act.on { background: #14306b; border-color: var(--accent); }
+  .act.live { border-color: #ef4444; box-shadow: 0 0 10px rgba(239,68,68,.5); }
+
+  .row.notice { justify-content: center; }
+  .row.notice .bubble {
+    background: transparent; color: var(--muted); font-size: 12.5px;
+    border: none; font-style: italic; padding: 2px;
+  }
+
+  /* proactive: Jarvis initiating (briefing / reminder) */
+  .row.proactive .bubble {
+    background: linear-gradient(180deg, #15233f, #111a2e);
+    border: 1px solid var(--accent); border-left: 3px solid var(--accent);
+  }
+  .row.proactive .tag {
+    display: block; font-size: 10.5px; letter-spacing: .4px; text-transform: uppercase;
+    color: var(--accent); margin-bottom: 4px;
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="orb" id="orb"></div>
+    <div>
+      <div class="title">Jarvis</div>
+      <div class="sub" id="subtitle">starting...</div>
+    </div>
+    <div class="spacer"></div>
+    <button id="modePill" title="Switch Personal / Pure mode">Personal</button>
+  </header>
+
+  <div id="transcript"></div>
+  <div id="status"></div>
+
+  <div id="actions">
+    <button class="act" id="mic" disabled title="Speak to Jarvis">&#127908;</button>
+    <button class="act" id="eye" disabled title="Show Jarvis your screen">&#128065;</button>
+    <button class="act" id="speak" disabled title="Speak replies aloud">&#128266;</button>
+  </div>
+  <div id="composer">
+    <textarea id="input" placeholder="Message Jarvis..." rows="1" disabled></textarea>
+    <button class="send" id="send" disabled title="Send (Enter)">&#10148;</button>
+  </div>
+  <div class="hint">Enter to send &middot; Shift+Enter for newline &middot; Ctrl+Alt+J to summon</div>
+</div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const transcript = $("transcript");
+  const statusEl = $("status");
+  const input = $("input");
+  const sendBtn = $("send");
+  const orb = $("orb");
+  const subtitle = $("subtitle");
+  const micBtn = $("mic");
+  const eyeBtn = $("eye");
+  const speakBtn = $("speak");
+  const modePill = $("modePill");
+
+  let busy = false;
+  let liveBubble = null;   // the assistant bubble currently being streamed into
+  let hasVoice = false;
+  let speakOn = false;
+  let currentMode = "personal";
+
+  function setModePill(mode) {
+    currentMode = mode || "personal";
+    modePill.textContent = currentMode === "pure" ? "Pure" : "Personal";
+    modePill.className = currentMode;
+  }
+
+  function scrollDown() { transcript.scrollTop = transcript.scrollHeight; }
+
+  function addBubble(role, text, isError) {
+    const cls = role === "me" ? "me" : (role === "notice" ? "notice" : "jarvis");
+    const row = document.createElement("div");
+    row.className = "row " + cls + (isError ? " error" : "");
+    const b = document.createElement("div");
+    b.className = "bubble";
+    b.textContent = text;
+    row.appendChild(b);
+    transcript.appendChild(row);
+    scrollDown();
+    return b;
+  }
+
+  function setStatus(text) {
+    if (!text) { statusEl.innerHTML = ""; return; }
+    statusEl.innerHTML =
+      '<span class="dots"><span></span><span></span><span></span></span>' +
+      '<span></span>';
+    statusEl.lastChild.textContent = text;
+  }
+
+  function setBusy(b) {
+    busy = b;
+    orb.classList.toggle("busy", b);
+    sendBtn.disabled = b;
+    input.disabled = b;
+    micBtn.disabled = b || !hasVoice;
+    eyeBtn.disabled = b;
+    if (!b) { input.focus(); }
+  }
+
+  function enableUI() {
+    input.disabled = false; sendBtn.disabled = false;
+    eyeBtn.disabled = false;
+    speakBtn.disabled = false;
+    micBtn.disabled = !hasVoice;
+    if (!hasVoice) { micBtn.title = "Voice not available"; }
+    input.focus();
+  }
+
+  // ---- events from the kernel (Python -> JS) ----
+  window.jarvisEvent = function (ev) {
+    switch (ev.type) {
+      case "ready":
+        hasVoice = !!ev.voice;
+        setModePill(ev.mode || "personal");
+        subtitle.textContent = "ready";
+        enableUI();
+        if (ev.greeting) addBubble("jarvis", ev.greeting);
+        break;
+      case "mode":
+        setModePill(ev.mode);
+        addBubble("notice", "Switched to " + (ev.mode === "pure"
+          ? "Pure mode (neutral - no profile or memory)"
+          : "Personal mode (full context + memory)"));
+        break;
+      case "user":
+        liveBubble = null;
+        addBubble("me", ev.text);
+        setBusy(true);
+        setStatus("Thinking...");
+        break;
+      case "status":
+        setStatus(ev.text || "Working...");
+        // mic/eye trigger a busy turn before any 'user' event arrives
+        if (ev.state === "listening" || ev.state === "looking") {
+          micBtn.classList.toggle("live", ev.state === "listening");
+          setBusy(true);
+        }
+        break;
+      case "notice":
+        setStatus("");
+        micBtn.classList.remove("live");
+        addBubble("notice", ev.text);
+        setBusy(false);
+        break;
+      case "proactive": {
+        const row = document.createElement("div");
+        row.className = "row proactive";
+        const b = document.createElement("div");
+        b.className = "bubble";
+        const tag = document.createElement("span");
+        tag.className = "tag";
+        tag.textContent = ev.kind === "briefing" ? "Morning briefing" : "Reminder";
+        const body = document.createElement("span");
+        body.textContent = ev.text;
+        b.appendChild(tag); b.appendChild(body); row.appendChild(b);
+        transcript.appendChild(row); scrollDown();
+        break;
+      }
+      case "delta":
+        // first token of a reply: clear the "thinking" line, open a bubble
+        if (!liveBubble) { setStatus(""); liveBubble = addBubble("jarvis", ""); }
+        liveBubble.textContent += ev.text;
+        scrollDown();
+        break;
+      case "assistant":
+        setStatus("");
+        micBtn.classList.remove("live");
+        // finalize with the authoritative full reply (or create one if nothing streamed)
+        if (liveBubble) { liveBubble.textContent = ev.text; }
+        else { addBubble("jarvis", ev.text); }
+        liveBubble = null;
+        if (ev.mode && ev.mode !== "vision") setModePill(ev.mode);
+        subtitle.textContent = "ready";
+        setBusy(false);
+        break;
+      case "error":
+        setStatus("");
+        micBtn.classList.remove("live");
+        addBubble("jarvis", ev.text, true);
+        liveBubble = null;
+        setBusy(false);
+        break;
+    }
+  };
+
+  // ---- send (JS -> Python) ----
+  function doSend() {
+    const text = input.value.trim();
+    if (!text || busy) return;
+    input.value = "";
+    autosize();
+    // do NOT optimistically add the bubble — the kernel echoes a "user" event,
+    // so the same path renders whether the message was typed or spoken.
+    window.pywebview.api.send(text);
+  }
+
+  function autosize() {
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 120) + "px";
+  }
+
+  input.addEventListener("input", autosize);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); doSend(); }
+  });
+  sendBtn.addEventListener("click", doSend);
+
+  // 🎤 speak, 👁 screen, 🔊 toggle
+  micBtn.addEventListener("click", () => {
+    if (busy || !hasVoice) return;
+    window.pywebview.api.listen();
+  });
+  eyeBtn.addEventListener("click", () => {
+    if (busy) return;
+    window.pywebview.api.see(null);
+  });
+  speakBtn.addEventListener("click", () => {
+    speakOn = !speakOn;
+    speakBtn.classList.toggle("on", speakOn);
+    window.pywebview.api.set_speak(speakOn);
+  });
+  modePill.addEventListener("click", () => {
+    const next = currentMode === "personal" ? "pure" : "personal";
+    Promise.resolve(window.pywebview.api.set_mode(next)).then(setModePill);
+  });
+
+  // ---- tell Python the UI is ready, so it can warm up ----
+  function bootstrap() {
+    subtitle.textContent = "warming up...";
+    window.pywebview.api.ready();
+  }
+  if (window.pywebview && window.pywebview.api) {
+    bootstrap();
+  } else {
+    window.addEventListener("pywebviewready", bootstrap);
+  }
+</script>
+</body>
+</html>

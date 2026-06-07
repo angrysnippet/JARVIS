@@ -1,0 +1,230 @@
+# Chemical opportunity screen — Aditya's DNL screening framework.
+# Phase 4 version: uses web_search + LLM analysis, outputs a markdown report.
+# (Volza/Screener customs pulls and xlsx/pptx generation arrive with their
+# tools in Phase 6; this runs end-to-end with the Phase 1-2 toolset today.)
+
+name: chemical_opportunity_screen
+version: 1.0
+description: >
+  End-to-end opportunity evaluation for a specialty chemical, applying Aditya's
+  standard DNL screening framework (feedstock, capex, market, competition,
+  China exposure).
+complexity: 8
+
+trigger_phrases:
+  - "screen {chemical_name} opportunity"
+  - "evaluate {chemical_name} for DNL"
+  - "is {chemical_name} a good opportunity"
+  - "research {chemical_name} market"
+
+inputs:
+  required:
+    - name: chemical_name
+      type: string
+      description: The chemical to evaluate
+  optional:
+    - name: feedstock_assumption
+      type: string
+      default: SSA (spent sulphuric acid)
+    - name: target_market
+      type: string
+      default: India + export
+
+context_required:
+  - tag: chemical screening framework feedstock capex China
+  - tag: DNL SSA valorization strategic priority
+
+steps:
+  - id: 1
+    name: market_size_estimate
+    type: tool_chain
+    on_failure: skip
+    actions:
+      - tool: web_search
+        query: "{chemical_name} market size India global tons USD"
+      - tool: web_search
+        query: "{chemical_name} demand drivers applications end use"
+    expected_output:
+      - global_market_size_usd
+      - india_market_size_inr_cr
+      - top_applications
+
+  - id: 2
+    name: competitive_landscape
+    type: tool_chain
+    on_failure: skip
+    actions:
+      - tool: web_search
+        query: "{chemical_name} manufacturers India listed producers"
+    expected_output:
+      - indian_players
+      - market_structure_notes
+
+  - id: 3
+    name: china_supply_landscape
+    type: tool_chain
+    on_failure: skip
+    actions:
+      - tool: web_search
+        query: "{chemical_name} China production capacity export share"
+    expected_output:
+      - china_capacity_notes
+      - regulatory_risk_flags
+
+  - id: 4
+    name: technical_feasibility_ssa
+    type: llm_analysis
+    on_failure: skip
+    prompt: >
+      Evaluate process feasibility of producing {chemical_name} given the
+      feedstock constraint ({feedstock_assumption}). Consider the likely
+      process route, stoichiometry, byproducts, capex intensity, and technology
+      maturity. Be concrete and flag uncertainties.
+    expected_output:
+      - process_route
+      - capex_intensity_qualitative
+      - tech_maturity_note
+      - flags
+
+  - id: 5
+    name: synthesis_and_recommendation
+    type: llm_analysis
+    on_failure: abort
+    prompt: >
+      Synthesize an opportunity recommendation for {chemical_name} for DNL,
+      targeting {target_market}. Apply Aditya's screening framework: feedstock,
+      capex, market size, competition, and China import exposure.
+
+      Research gathered:
+      - Market: {from_step_1.raw}
+      - Competition: {from_step_2.raw}
+      - China supply: {from_step_3.raw}
+      - Technical feasibility ({feedstock_assumption}): {from_step_4.raw}
+
+      Output a clear GO / NO-GO / FURTHER-WORK call with crisp rationale.
+    expected_output:
+      - recommendation
+      - rationale_points
+      - key_risks
+      - next_actions
+
+  - id: 6
+    name: report_generation
+    type: tool_chain
+    on_failure: abort
+    actions:
+      - tool: write_file
+        path: "outputs/{chemical_name}_screen.md"
+        content: |
+          # Opportunity Screen — {chemical_name}
+
+          _Framework: feedstock - capex - market - competition - China exposure._
+          _Feedstock assumption: {feedstock_assumption}. Target market: {target_market}._
+
+          ## Recommendation
+          **{from_step_5.recommendation}**
+
+          {from_step_5.rationale_points}
+
+          ## Market
+          - Global: {from_step_1.global_market_size_usd}
+          - India: {from_step_1.india_market_size_inr_cr}
+          - Applications: {from_step_1.top_applications}
+
+          ## Competitive landscape
+          - Indian players: {from_step_2.indian_players}
+          - Structure: {from_step_2.market_structure_notes}
+
+          ## China supply
+          - Capacity: {from_step_3.china_capacity_notes}
+          - Regulatory flags: {from_step_3.regulatory_risk_flags}
+
+          ## Technical feasibility ({feedstock_assumption})
+          - Route: {from_step_4.process_route}
+          - Capex intensity: {from_step_4.capex_intensity_qualitative}
+          - Tech maturity: {from_step_4.tech_maturity_note}
+          - Flags: {from_step_4.flags}
+
+          ## Key risks
+          {from_step_5.key_risks}
+
+          ## Next actions
+          {from_step_5.next_actions}
+
+  - id: 7
+    name: financial_model
+    type: tool_chain
+    on_failure: skip
+    actions:
+      - tool: xlsx_create
+        path: "outputs/{chemical_name}_model.xlsx"
+        sheets:
+          - name: Summary
+            rows:
+              - ["Opportunity", "{chemical_name}"]
+              - ["Recommendation", "{from_step_5.recommendation}"]
+              - ["Feedstock", "{feedstock_assumption}"]
+              - ["Target market", "{target_market}"]
+          - name: Market
+            rows:
+              - ["Metric", "Value"]
+              - ["Global market size", "{from_step_1.global_market_size_usd}"]
+              - ["India market size (INR cr)", "{from_step_1.india_market_size_inr_cr}"]
+              - ["Top applications", "{from_step_1.top_applications}"]
+          - name: Assumptions
+            rows:
+              - ["Driver", "Note"]
+              - ["Competition", "{from_step_2.indian_players}"]
+              - ["China supply", "{from_step_3.china_capacity_notes}"]
+              - ["Process route", "{from_step_4.process_route}"]
+              - ["Capex intensity", "{from_step_4.capex_intensity_qualitative}"]
+
+  - id: 8
+    name: deck_generation
+    type: tool_chain
+    on_failure: skip
+    actions:
+      - tool: pptx_create
+        path: "outputs/{chemical_name}_deck.pptx"
+        title: "Opportunity Screen: {chemical_name}"
+        subtitle: "DNL Corporate Strategy & BD"
+        slides:
+          - title: "Recommendation"
+            bullets:
+              - "{from_step_5.recommendation}"
+              - "{from_step_5.rationale_points}"
+          - title: "Market"
+            bullets:
+              - "Global: {from_step_1.global_market_size_usd}"
+              - "India: {from_step_1.india_market_size_inr_cr}"
+              - "Applications: {from_step_1.top_applications}"
+          - title: "Competitive landscape"
+            bullets:
+              - "Indian players: {from_step_2.indian_players}"
+              - "{from_step_2.market_structure_notes}"
+          - title: "China supply"
+            bullets:
+              - "Capacity: {from_step_3.china_capacity_notes}"
+              - "Regulatory: {from_step_3.regulatory_risk_flags}"
+          - title: "Technical feasibility ({feedstock_assumption})"
+            bullets:
+              - "Route: {from_step_4.process_route}"
+              - "Capex intensity: {from_step_4.capex_intensity_qualitative}"
+              - "Maturity: {from_step_4.tech_maturity_note}"
+          - title: "Risks & next actions"
+            bullets:
+              - "Risks: {from_step_5.key_risks}"
+              - "Next: {from_step_5.next_actions}"
+
+output:
+  spoken_summary: |
+    Screen complete for {chemical_name}. Recommendation: {from_step_5.recommendation}.
+    Report, Excel model, and deck saved.
+  artifacts:
+    - "outputs/{chemical_name}_screen.md"
+    - "outputs/{chemical_name}_model.xlsx"
+    - "outputs/{chemical_name}_deck.pptx"
+
+last_used: null
+success_count: 0
+failure_count: 0

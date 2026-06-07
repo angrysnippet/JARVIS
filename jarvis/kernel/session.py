@@ -1,0 +1,253 @@
+"""JarvisSession — the kernel that drives one shared conversation.
+
+Design (UNIFIED_PLATFORM_PLAN.md Part 2):
+  * ONE object owns the live conversation + the underlying `Jarvis` orchestrator.
+  * Surfaces are thin clients: they push input via `submit()` and render the
+    `Event`s the kernel emits. The kernel never imports any UI toolkit.
+  * Every input source (typed text, voice, a proactive trigger) flows through the
+    same `submit()` path, so voice and text share one conversation and one
+    event stream.
+
+Event contract (the dicts passed to `on_event`):
+  {"type": "user",      "text": str}                  # the user's message (echoed
+                                                       #   by the kernel so ALL
+                                                       #   surfaces render it the
+                                                       #   same way)
+  {"type": "status",    "state": "thinking"|"tool"|"progress"|"listening"|"looking", "text": str}
+  {"type": "delta",     "text": str}                   # a streamed token chunk
+  {"type": "assistant", "text": str, "mode": str}      # the final reply (authoritative)
+  {"type": "notice",    "text": str}                   # a muted system line
+  {"type": "proactive", "kind": "briefing"|"reminder", "text": str}  # Jarvis initiates
+  {"type": "mode",      "mode": "personal"|"pure"}     # mode switched (explicit)
+  {"type": "error",     "text": str}
+  {"type": "ready",     "greeting": str, "voice": bool, "mode": str}  # warm-up finished
+
+Voice and screen-vision are additional INPUT SOURCES that funnel through the same
+`submit()` path, so a spoken question and a typed one share one conversation and
+one event stream (the whole point of the unified platform).
+"""
+from __future__ import annotations
+
+import threading
+from typing import Any, Callable
+
+from ..app import Jarvis
+
+Event = dict[str, Any]
+
+
+class JarvisSession:
+    def __init__(self, jarvis: Jarvis,
+                 on_event: Callable[[Event], None] | None = None,
+                 daemon=None):
+        self.jarvis = jarvis
+        self._on_event = on_event or (lambda ev: None)
+        self.daemon = daemon                 # voice components (mic/stt/tts), optional
+        self.speak_enabled = False           # 🔊 toggle: speak typed replies too
+        self._turn_lock = threading.Lock()   # serialize turns; one brain at a time
+        self._warmed = False
+        self._scheduler = None               # proactive scheduler, started on demand
+
+    @property
+    def has_voice(self) -> bool:
+        d = self.daemon
+        return bool(d and getattr(d, "mic", None) and getattr(d, "stt", None))
+
+    # --- wiring helpers (used by surfaces during construction) ---
+    def set_event_handler(self, fn: Callable[[Event], None]) -> None:
+        self._on_event = fn
+
+    def set_confirm(self, fn: Callable[[str, dict], bool]) -> None:
+        """Surfaces supply their own confirm UI for destructive tools."""
+        self.jarvis.confirm_fn = fn
+
+    def emit(self, type: str, **data: Any) -> None:
+        try:
+            self._on_event({"type": type, **data})
+        except Exception:
+            pass   # a misbehaving surface must never break a turn
+
+    # --- lifecycle ---
+    def warm_up(self) -> None:
+        """Pre-load the brain so the first real turn is fast. Best-effort.
+
+        Runs on a background thread; emits a `ready` event (with a greeting) as
+        soon as the surface can be used, then warms the model behind it.
+        """
+        def work() -> None:
+            name = None
+            try:
+                name = self.jarvis.state.get("user_name")
+            except Exception:
+                pass
+            greeting = (f"Hello {name}. How can I help?" if name
+                        else "Hello. I'm Jarvis - how can I help?")
+            self.emit("ready", greeting=greeting, voice=self.has_voice,
+                      mode=self.get_mode())
+            # load the model into VRAM now (keep_alive holds it) so the first real
+            # turn skips the ~6s cold-load. Best-effort; first turn surfaces errors.
+            try:
+                local = self.jarvis._local_brain()
+                if local.available() and local.has_model():
+                    self._warmed = local.preload()
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    # --- the one input path ---
+    def submit(self, text: str, *, speak: bool = False) -> None:
+        """Run one turn synchronously, emitting events as it goes. All input
+        sources (text, voice, triggers) funnel through here. ``speak`` (or the
+        🔊 toggle) reads the reply aloud."""
+        text = (text or "").strip()
+        if not text:
+            return
+        self.stop_speaking()                 # cut off any in-progress reply
+        with self._turn_lock:
+            self.emit("user", text=text)
+            self.emit("status", state="thinking", text="Thinking...")
+            try:
+                reply, mode = self.jarvis.ask(
+                    text,
+                    on_text=lambda d: self.emit("delta", text=d),
+                    on_tool=lambda n, a: self.emit(
+                        "status", state="tool", text=f"using {n}"),
+                    on_progress=lambda m: self.emit(
+                        "status", state="progress", text=m),
+                    keep_history=True,
+                )
+                reply = reply or "(no reply)"
+                self.emit("assistant", text=reply,
+                          mode=getattr(mode, "value", str(mode)))
+                if speak or self.speak_enabled:
+                    self._speak(reply)
+            except Exception as e:
+                self.emit("error", text=str(e))
+
+    def submit_async(self, text: str, *, speak: bool = False) -> None:
+        """Non-blocking submit — for UI threads that must not stall."""
+        threading.Thread(target=self.submit, args=(text,),
+                         kwargs={"speak": speak}, daemon=True).start()
+
+    # --- voice input (mic -> STT -> the same submit path) ---
+    def listen_once(self) -> None:
+        """Record one spoken utterance and submit it. Speaks the reply back."""
+        if not self.has_voice:
+            self.emit("notice", text="Voice isn't available (mic/STT not set up).")
+            return
+        self.stop_speaking()
+        try:
+            self.emit("status", state="listening", text="Listening... speak now")
+            audio = self.daemon.mic.record_until_silence(self.daemon.vad)
+            self.emit("status", state="thinking", text="Transcribing...")
+            result = self.daemon.stt.transcribe(audio)
+            text = (result.text or "").strip()
+        except Exception as e:
+            self.emit("error", text=f"voice capture failed: {e}")
+            return
+        if not text:
+            self.emit("notice", text="Didn't catch that — try again.")
+            return
+        self.submit(text, speak=True)
+
+    def listen_async(self) -> None:
+        threading.Thread(target=self.listen_once, daemon=True).start()
+
+    # --- screen vision (eye -> same transcript) ---
+    def see_screen(self, question: str | None = None) -> None:
+        self.emit("user", text=("👁 " + (question or "What's on my screen?")))
+        self.emit("status", state="looking", text="Looking at your screen...")
+        try:
+            result = self.jarvis.see_screen(question)
+        except Exception as e:
+            result = f"ERROR: {e}"
+        self.emit("assistant", text=result, mode="vision")
+        if self.speak_enabled and not str(result).startswith("ERROR"):
+            self._speak(result)
+
+    def see_async(self, question: str | None = None) -> None:
+        threading.Thread(target=self.see_screen, args=(question,),
+                         daemon=True).start()
+
+    # --- mode (explicit switch only; never from message content) ---
+    def get_mode(self) -> str:
+        return self.jarvis.mode_router.current().value
+
+    def set_mode(self, mode: str) -> str:
+        from ..core.mode_router import Mode
+        try:
+            m = Mode(mode)
+        except ValueError:
+            return self.get_mode()
+        self.jarvis.mode_router.set_mode(m)
+        self.emit("mode", mode=m.value)
+        return m.value
+
+    # --- spoken output ---
+    def set_speak(self, enabled: bool) -> None:
+        self.speak_enabled = bool(enabled)
+        if not enabled:
+            self.stop_speaking()
+
+    def _speak(self, text: str) -> None:
+        tts = getattr(self.daemon, "tts", None)
+        if not tts:
+            return
+        threading.Thread(target=lambda: tts.speak(text), daemon=True).start()
+
+    def stop_speaking(self) -> None:
+        tts = getattr(self.daemon, "tts", None)
+        if tts:
+            try:
+                tts.stop()
+            except Exception:
+                pass
+
+    # --- proactivity (Phase 6): briefing + reminders that fire themselves ---
+    def start_proactive(self) -> None:
+        """Launch the background scheduler so Jarvis can initiate (briefing +
+        due reminders). Best-effort; never blocks app launch."""
+        if self._scheduler is not None:
+            return
+        try:
+            from ..core.briefing import morning_briefing
+            from ..core.reminders import Reminders
+            from ..core.scheduler import ProactiveScheduler
+            cfg = self.jarvis.config
+            reminders = Reminders(cfg.data_dir / "reminders.jsonl")
+            self._scheduler = ProactiveScheduler(
+                reminders,
+                self._on_proactive,
+                briefing_fn=lambda: morning_briefing(self.jarvis),
+                briefing_time=cfg.get("proactive", "briefing_time", default="08:00"),
+                window_hours=cfg.get("proactive", "briefing_window_hours", default=5),
+                state=self.jarvis.state,
+            )
+            self._scheduler.start()
+        except Exception:
+            self._scheduler = None
+
+    def _on_proactive(self, kind: str, text: str) -> None:
+        """A scheduler-fired message: show it, remember it, optionally speak it."""
+        self.emit("proactive", kind=kind, text=text)
+        try:    # keep it in the conversation so follow-ups have context
+            self.jarvis._messages.append({"role": "assistant", "content": text})
+        except Exception:
+            pass
+        if self.speak_enabled:
+            self._speak(text)
+
+    def add_reminder(self, text: str, due) -> dict:
+        from ..core.reminders import Reminders
+        return Reminders(self.jarvis.config.data_dir / "reminders.jsonl").add(text, due)
+
+    def shutdown(self) -> None:
+        try:
+            if self._scheduler:
+                self._scheduler.stop()
+        except Exception:
+            pass
+        try:
+            self.jarvis.end_session()
+        except Exception:
+            pass

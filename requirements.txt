@@ -1,0 +1,21 @@
+# Phase 1 (text CLI + Claude) core deps
+anthropic>=0.40.0
+pyyaml>=6.0
+requests>=2.31.0
+
+# Phase 2 (memory) — semantic vector recall
+numpy>=1.26
+
+# Phase 6 (agentic) — real Excel + PowerPoint generation
+openpyxl>=3.1
+python-pptx>=1.0
+# Embeddings come from Ollama (nomic-embed-text) when available, else a
+# dependency-light hashing fallback. The local vector store uses numpy + SQLite,
+# so chromadb is optional:
+# chromadb>=0.5.0          # optional drop-in for LocalVectorStore
+
+# Phase 5+ (voice, agents) — add later, kept here as a roadmap reference
+# faster-whisper
+# openwakeword
+# piper-tts
+# playwright

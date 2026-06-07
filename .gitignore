@@ -1,0 +1,27 @@
+# User data — never commit
+data/memory.db
+data/chroma/
+data/audit.log
+data/*.log
+data/state.json
+data/reminders.jsonl
+data/workspace/
+
+# Temp / scratch
+.jarvis_exec_*.py
+*.wav
+
+# Secrets
+.env
+
+# Generated, machine-specific (orb icon + launcher with absolute paths)
+assets/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/

@@ -1,0 +1,20 @@
+[project]
+name = "personal-jarvis"
+version = "0.1.0"
+description = "Personal Jarvis — local-first, cloud-augmented personal AI assistant"
+requires-python = ">=3.11"
+dependencies = [
+    "anthropic>=0.40.0",
+    "pyyaml>=6.0",
+    "requests>=2.31.0",
+]
+
+[project.scripts]
+jarvis = "jarvis.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["jarvis*"]

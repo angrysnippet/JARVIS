@@ -1,0 +1,87 @@
+# Personal Jarvis configuration
+# API keys are read from environment variables, NOT stored here. All optional —
+# with Ollama running, Jarvis needs no keys at all.
+#   ANTHROPIC_API_KEY   (only if brain.prefer_local is false / Ollama is down)
+#   TAVILY_API_KEY      (optional; web_search falls back to free DuckDuckGo)
+
+# Where Jarvis keeps its data. Relative paths resolve against the project root.
+data_dir: data
+
+mode:
+  default: personal          # personal | pure
+
+brain:
+  cloud:
+    provider: anthropic
+    model: claude-opus-4-8   # spec calls for Claude Opus on the cloud path
+    max_tokens: 4096
+    temperature: 0.3
+  local:
+    provider: ollama
+    endpoint: http://localhost:11434/api/chat
+    model: qwen3:8b          # honors think:false (clean, fast); qwen3:4b does NOT
+                             # disable reasoning so it's slower despite being smaller
+  vision:
+    provider: ollama         # Jarvis's eyes — used by `jarvis see` to read the screen
+    model: qwen2.5vl:3b      # good at reading on-screen text/code; pull once via Ollama
+    think: false             # qwen3 reasons in a <think> block by default; off = much
+                             # faster replies. Set true only when you want deep reasoning.
+    keep_alive: 30m          # keep the model loaded in RAM between queries (no reloads)
+  # Local-first: use the free Ollama brain when it's reachable, and fall back to
+  # the cloud (Claude) only if Ollama isn't running. Set false to always use cloud.
+  prefer_local: true
+
+context:
+  token_budget: 12000        # target context size for Personal mode
+  memory_top_k: 8
+
+memory:
+  # Preferred embedding model, served by Ollama. Falls back to a local hashing
+  # embedder automatically when Ollama isn't reachable.
+  embedding_model: nomic-embed-text
+  decay_days: 90             # unused facts older than this are archived on consolidate
+  # Similarity/recall thresholds auto-tune to the active embedding backend
+  # (nomic-embed vs hashing fallback). Uncomment to override a specific one:
+  # recall_threshold: 0.35      # min reranked score for a fact to surface
+  # dup_similarity: 0.85        # >= this on insert => duplicate (bump ref count)
+  # conflict_similarity: 0.70   # >= this (and < dup) => flag possible contradiction
+
+playbooks:
+  # When true, a Personal-mode query matching a playbook trigger runs the
+  # playbook instead of a plain chat turn (Layer 5).
+  auto_trigger: true
+  # Fuzzy (embedding) matching of queries to playbook triggers. Off by default:
+  # it embeds every chat turn, which is slow on a small GPU. Explicit trigger
+  # phrases still work without it. Turn on only if you want loose phrasing matched.
+  embedding_fallback: false
+
+voice:
+  sample_rate: 16000
+  silence_ms: 2000           # trailing silence that ends an utterance (higher = won't
+                             # cut you off when you pause mid-sentence to think)
+  min_utterance_s: 2.5       # never stop listening before this many seconds (so it
+                             # can't cut you off right after you start speaking)
+  vad_threshold: 0.0035      # RMS energy gate (lower = more sensitive; your mic is
+                             # low-gain so quiet speech was being read as silence)
+  record_seconds: 5          # orb: fixed recording window after you click/press space
+  wake_word:
+    model: hey_jarvis        # bundled openWakeWord name, or a path to a .onnx/.tflite
+    threshold: 0.6
+  stt:
+    model: small             # faster-whisper size (tiny/base/small/medium/large)
+    device: cpu              # cpu (reliable) or cuda (needs CUDA + cuBLAS DLLs)
+    compute_type: int8       # int8 on cpu; float16 on cuda
+    min_confidence: 0.6      # below this, Jarvis asks "Did you say X?"
+  tts:
+    backend: auto            # auto | piper | sapi  (auto: piper if present, else Windows SAPI)
+    voice: null              # SAPI voice name, e.g. "Microsoft Zira Desktop"
+    rate: 0                  # SAPI speaking rate, -10..10
+    piper_model: null        # path to a Piper .onnx voice model
+
+tools:
+  # Filesystem writes are allowlisted to this path (resolved under data_dir).
+  workspace_subdir: workspace
+  confirm_destructive: true
+  web_fetch:
+    timeout_seconds: 20
+    max_chars: 12000

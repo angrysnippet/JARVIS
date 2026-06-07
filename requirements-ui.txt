@@ -1,0 +1,9 @@
+# Unified Jarvis platform UI (PyWebView frontend).
+# Verified on Windows 11 + Python 3.14 (WebView2 runtime present, EdgeChromium
+# backend). See UNIFIED_PLATFORM_PLAN.md, Decision #1.
+pywebview>=6.2
+pythonnet>=3.1   # Windows EdgeChromium backend bridge (.NET CLR)
+bottle           # lightweight server pywebview uses to serve the frontend
+pystray          # system-tray icon (Phase 5)
+pynput           # global hotkey Ctrl+Alt+J (Phase 5)
+Pillow           # tray icon image (already used by the orb/vision)
