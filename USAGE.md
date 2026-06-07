@@ -293,6 +293,32 @@ reminders come to you. Your evidence lives in `data/decisions.md` and `data/jour
 
 ---
 
+## 8a. Smarter brain on demand (frontier opt-in)
+
+Jarvis runs **100% free on the local model** by default. The local 8B is great for
+chat, search, and single actions, but weaker at hard reasoning and long multi-step
+tasks (e.g. complex self-edits, multi-page browser jobs). You can opt those into a
+**frontier model** — only when *you* set a key, and it costs money per use:
+
+```powershell
+$env:ANTHROPIC_API_KEY = "sk-ant-..."   # set in your shell, then launch Jarvis
+```
+
+With a key set, **`audit`, `team`, and the weekly review** automatically use the
+frontier brain; everything else stays local. To also route the app's main
+conversation (so self-editing / multi-step tasks get the smarter brain), add `chat`
+to `brain.cloud_for` in `config.yaml`:
+
+```yaml
+brain:
+  cloud_for: [audit, team, week, chat]   # which tasks use the frontier model when a key is set
+```
+
+`jarvis doctor` shows the current opt-in status. No key = nothing changes; it stays
+free and local.
+
+---
+
 ## 9. Configuration (`config.yaml`)
 
 Key settings you might tune:

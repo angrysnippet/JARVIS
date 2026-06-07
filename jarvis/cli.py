@@ -619,6 +619,13 @@ def cmd_doctor(jarvis: Jarvis, args) -> int:
     print(f"  brain (preferred): {'local' if prefer_local else 'cloud'}")
     print(f"    local (Ollama) : {ls}  [{local.model}]")
     print(f"    cloud (Claude) : {'ready (' + cfg.cloud_model + ')' if has_cloud else 'no ANTHROPIC_API_KEY'}")
+    if has_cloud:
+        cloud_for = cfg.get("brain", "cloud_for", default=["audit", "team", "week"])
+        print(f"    frontier opt-in: ON for {', '.join(cloud_for)} "
+              f"(add 'chat' to brain.cloud_for to route the app's main turns too)")
+    else:
+        print("    frontier opt-in: off (set ANTHROPIC_API_KEY to route audit/team/week "
+              "to a frontier model)")
     if not ((local_up and local_model) or has_cloud):
         ok = False
         print("    ! no usable brain: start Ollama + pull the model, or set ANTHROPIC_API_KEY")

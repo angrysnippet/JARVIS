@@ -81,9 +81,29 @@ class Jarvis:
     def _flatten_system(system_blocks: list[dict]) -> str:
         return "\n\n".join(b.get("text", "") for b in system_blocks).strip()
 
-    def _run_brain(self, system_blocks, messages, registry, on_text, on_tool):
+    def cloud_available(self) -> bool:
+        """Frontier brain is opt-in: available only when an API key is set."""
+        return bool(self.config.anthropic_api_key)
+
+    def _cloud_for(self, task: str) -> bool:
+        """Should this task use the frontier brain? True only when a key is set
+        AND the task is in brain.cloud_for. Default: audit/team/week (the
+        high-reasoning tasks). Add 'chat' to also route the main app turns there."""
+        tasks = self.config.get("brain", "cloud_for",
+                                default=["audit", "team", "week"])
+        return self.cloud_available() and task in tasks
+
+    def _run_brain(self, system_blocks, messages, registry, on_text, on_tool,
+                   prefer_cloud: bool = False):
         """Pick local vs cloud and run. Prefers local (free) when reachable;
-        falls back to cloud; gives a clear message if neither is available."""
+        falls back to cloud; gives a clear message if neither is available.
+
+        prefer_cloud routes a high-reasoning turn to the frontier model *when a
+        key is set* (Decision #3) -- otherwise it stays local."""
+        if prefer_cloud and self.cloud_available():
+            return self._cloud_brain().run(
+                system_blocks=system_blocks, messages=messages,
+                registry=registry, on_text=on_text, on_tool=on_tool)
         prefer_local = self.config.get("brain", "prefer_local", default=False)
         local = self._local_brain()
         if prefer_local and local.available():
@@ -105,10 +125,16 @@ class Jarvis:
             "No brain available: set ANTHROPIC_API_KEY or run Ollama "
             "(brain.prefer_local).")
 
-    def _agent_run(self, system_text, messages, registry, on_text=None, on_tool=None):
+    def _agent_run(self, system_text, messages, registry, on_text=None, on_tool=None,
+                   prefer_cloud: bool = False):
         """A tool-capable agentic turn that takes a plain-string system prompt and
         runs on whichever brain is active (local-first). Used by the agent team so
         it stays brain-agnostic. Mirrors `_run_brain`'s selection + error messages."""
+        if prefer_cloud and self.cloud_available():
+            return self._cloud_brain().run(
+                system_blocks=[{"type": "text", "text": system_text}],
+                messages=messages, registry=registry,
+                on_text=on_text, on_tool=on_tool)
         prefer_local = self.config.get("brain", "prefer_local", default=False)
         local = self._local_brain()
         if prefer_local and local.available():
@@ -138,9 +164,12 @@ class Jarvis:
         from .agents import AgentTeam
         registry = self._registry(Mode.PERSONAL)
         registry.confirm_fn = lambda name, args: True  # team writes to workspace
+        pc = self._cloud_for("team")   # frontier brain for the team when key is set
         team = AgentTeam(
-            run_fn=self._agent_run,
-            complete_fn=self._completion_fn(),
+            run_fn=lambda system, messages, reg, on_text=None, on_tool=None:
+                self._agent_run(system, messages, reg, on_text=on_text,
+                                on_tool=on_tool, prefer_cloud=pc),
+            complete_fn=self._completion_fn(prefer_cloud=pc),
             registry=registry,
             llm_system=self._llm_system(),
             on_event=on_event,
@@ -288,14 +317,17 @@ class Jarvis:
                 decisions = p.read_text(encoding="utf-8")[-2000:]
         except Exception:
             pass
-        return self.journal().review(self._completion_fn(), decisions=decisions)
+        return self.journal().review(
+            self._completion_fn(prefer_cloud=self._cloud_for("week")),
+            decisions=decisions)
 
     # --- Decision Auditor: attack fragmentation at the moment of choice ---
     def audit_decision(self, proposal: str) -> str:
         """Audit a proposed commitment against Aditya's goals, hours, and
         fragmentation risk. Logs to data/decisions.md. Returns the rendered audit."""
         auditor = DecisionAuditor(
-            self._completion_fn(), log_path=self.config.data_dir / "decisions.md")
+            self._completion_fn(prefer_cloud=self._cloud_for("audit")),
+            log_path=self.config.data_dir / "decisions.md")
         focus = ""
         try:
             p = self.config.self_observations_path
@@ -357,9 +389,12 @@ class Jarvis:
         return exchanges
 
     # --- memory writer / consolidation ---
-    def _completion_fn(self) -> Callable[[str, str], str]:
-        """A non-streaming LLM call for fact extraction: local if reachable,
-        else Claude. The spec routes extraction to the local model."""
+    def _completion_fn(self, prefer_cloud: bool = False) -> Callable[[str, str], str]:
+        """A non-streaming LLM call (fact extraction, audits, briefings...).
+        prefer_cloud routes high-reasoning calls to the frontier model when a key
+        is set (Decision #3); otherwise local-first, cloud fallback."""
+        if prefer_cloud and self.cloud_available():
+            return self._cloud_brain().complete
         local = self._local_brain()
         if local.available():
             return local.complete

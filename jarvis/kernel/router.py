@@ -170,5 +170,8 @@ class Router:
                     if self._chat_needs_tools(text) else None)
         messages = self.j._messages if keep_history else []
         messages.append({"role": "user", "content": text})
+        # Opt-in frontier brain for chat (e.g. self-editing / multi-step) when the
+        # user has added 'chat' to brain.cloud_for and a key is set; else local.
         return self.j._run_brain(system_blocks, messages, registry,
-                                 on_text, on_tool)
+                                 on_text, on_tool,
+                                 prefer_cloud=self.j._cloud_for("chat"))
