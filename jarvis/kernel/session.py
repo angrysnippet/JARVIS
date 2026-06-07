@@ -38,6 +38,8 @@ from ..app import Jarvis
 
 Event = dict[str, Any]
 
+REFLECT_EVERY = 4   # deepen the self-model every N replies (plus on shutdown)
+
 
 class JarvisSession:
     def __init__(self, jarvis: Jarvis,
@@ -60,6 +62,8 @@ class JarvisSession:
         self._warmed = False
         self._scheduler = None               # proactive scheduler, started on demand
         self._pending = None                 # a capability Jarvis offered, awaiting accept()
+        self._turns_since_reflect = 0        # drives periodic learning (REFLECT_EVERY)
+        self._reflecting = False             # guard: one reflection at a time
 
     @property
     def has_voice(self) -> bool:
@@ -172,6 +176,12 @@ class JarvisSession:
                     self._speak(reply)
             except Exception as e:
                 self.emit("error", text=str(e))
+        # Learn from the conversation periodically so the orb/app deepen the
+        # self-model too (not just the CLI). Runs after the lock, in the background.
+        self._turns_since_reflect += 1
+        if self._turns_since_reflect >= REFLECT_EVERY:
+            self._turns_since_reflect = 0
+            self._learn_async()
 
     def submit_async(self, text: str, *, speak: bool = False) -> None:
         """Non-blocking submit — for UI threads that must not stall."""
@@ -329,10 +339,35 @@ class JarvisSession:
         from ..core.reminders import Reminders
         return Reminders(self.jarvis.config.data_dir / "reminders.jsonl").add(text, due)
 
+    # --- learning (deepen the self-model from the conversation) ---
+    def _learn_async(self) -> None:
+        if self._reflecting:
+            return
+
+        def work():
+            self._reflecting = True
+            try:
+                learned = self.jarvis.reflect_session()   # best-effort, never raises
+                for obs in (learned or [])[:3]:
+                    self.emit("notice", text=f"\U0001F4A1 Learned: {obs}")
+            except Exception:
+                pass
+            finally:
+                self._reflecting = False
+        threading.Thread(target=work, daemon=True).start()
+
+    def reflect_now(self) -> None:
+        """Force a learning pass (e.g. before shutdown)."""
+        self._learn_async()
+
     def shutdown(self) -> None:
         try:
             if self._scheduler:
                 self._scheduler.stop()
+        except Exception:
+            pass
+        try:
+            self.jarvis.reflect_session()   # final learning pass (synchronous)
         except Exception:
             pass
         try:

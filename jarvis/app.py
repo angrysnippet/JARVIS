@@ -447,12 +447,22 @@ class Jarvis:
         or a hard kill never loses the conversation. Best-effort."""
         if not self._messages:
             return
+        mode = self.state.current_mode or "personal"
         try:
-            self.memory.log_conversation(
-                self.state.session_id, self.state.current_mode or "personal",
-                self._messages)
+            self.memory.log_conversation(self.state.session_id, mode, self._messages)
         except Exception:
             pass
+        try:    # encrypted at-rest copy of the conversation
+            self.encrypted_log().save(self.state.session_id, mode, self._messages)
+        except Exception:
+            pass
+
+    def encrypted_log(self):
+        """Lazy encrypted conversation archive (data/conversations_enc/*.enc)."""
+        if getattr(self, "_enc_log", None) is None:
+            from .core.seclog import EncryptedConversationLog
+            self._enc_log = EncryptedConversationLog(self.config.data_dir)
+        return self._enc_log
 
     def summarize_session(self, messages: list[dict] | None = None) -> str:
         """One- or two-sentence recap of a conversation, for the History list and

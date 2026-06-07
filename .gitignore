@@ -7,6 +7,9 @@ data/state.json
 data/reminders.jsonl
 data/workspace/
 data/self_backups/
+data/conversations_enc/
+data/.convlog.key
+data/.convlog.salt
 
 # Temp / scratch
 .jarvis_exec_*.py

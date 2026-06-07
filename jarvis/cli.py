@@ -279,6 +279,37 @@ def cmd_brief(jarvis: Jarvis, args) -> int:
     return 0
 
 
+def cmd_logs(jarvis: Jarvis, args) -> int:
+    """The encrypted conversation archive: list, show one, or export-decrypt all."""
+    log = jarvis.encrypted_log()
+    if args.export:
+        n = log.export(args.export)
+        print(f"Decrypted {n} conversation(s) -> {args.export}")
+        return 0
+    if args.show:
+        rec = log.read(args.show)
+        if not rec:
+            print(f"No conversation {args.show!r} in the encrypted log.")
+            return 1
+        print(f"# {rec['session_id']}  ({rec.get('updated')}, "
+              f"{rec.get('turns')} turns, {rec.get('mode')} mode)\n")
+        for m in rec.get("transcript", []):
+            c = m.get("content")
+            if isinstance(c, list):
+                c = " ".join(b.get("text", "") for b in c
+                             if isinstance(b, dict) and b.get("type") == "text")
+            print(f"{m.get('role')}: {str(c)[:600]}")
+        return 0
+    data = log.read_all()
+    print(f"{len(data)} encrypted conversation(s) in {log.dir}:")
+    for r in data[:50]:
+        print(f"  {r.get('updated','?')}  {r.get('turns',0):>3} turns  "
+              f"[{r.get('mode','?')}]  {r.get('session_id','?')}")
+    if not data:
+        print("  (none yet — chat with Jarvis and they'll be saved here, encrypted)")
+    return 0
+
+
 def cmd_say(jarvis: Jarvis, args) -> int:
     from .core.tts import get_tts
     tts = get_tts(jarvis.config)
@@ -723,6 +754,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     br = sub.add_parser("brief", help="show the morning briefing now")
     br.set_defaults(func=cmd_brief)
+
+    lg = sub.add_parser("logs", help="encrypted conversation archive (list/show/export)")
+    lg.add_argument("--export", metavar="PATH",
+                    help="decrypt ALL conversations into a readable JSON file")
+    lg.add_argument("--show", metavar="SESSION_ID",
+                    help="decrypt and print one conversation")
+    lg.set_defaults(func=cmd_logs)
 
     rec = sub.add_parser("reconcile",
                          help="reconcile the memory stores (consolidate + conflict checks)")
