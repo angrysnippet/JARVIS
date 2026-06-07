@@ -116,6 +116,85 @@ class MemoryStore:
         )
         self.conn.commit()
 
+    # --- at-rest encryption of sensitive text (fact content, transcripts) ---
+    # Same key as the encrypted conversation archive. Stored values carry a
+    # marker so reads can tell encrypted from legacy-plaintext rows (backward
+    # compatible). Embeddings are built from plaintext at write time, so vector
+    # search is unaffected.
+    _ENC_PREFIX = "enc1:"
+
+    def _crypt(self):
+        f = getattr(self, "_fernet", None)
+        if f is None:
+            try:
+                from ..core.seclog import _make_fernet
+                f = _make_fernet(self.db_path.parent)
+            except Exception:
+                f = False   # crypto unavailable -> degrade to plaintext
+            self._fernet = f
+        return f or None
+
+    def _enc(self, text):
+        if not text:
+            return text
+        f = self._crypt()
+        if f is None:
+            return text
+        try:
+            return self._ENC_PREFIX + f.encrypt(str(text).encode("utf-8")).decode("ascii")
+        except Exception:
+            return text
+
+    def _dec(self, text):
+        if not isinstance(text, str) or not text.startswith(self._ENC_PREFIX):
+            return text
+        f = self._crypt()
+        if f is None:
+            return text
+        try:
+            return f.decrypt(text[len(self._ENC_PREFIX):].encode("ascii")).decode("utf-8")
+        except Exception:
+            return text
+
+    def migrate_encrypt(self) -> dict:
+        """Encrypt any existing PLAINTEXT rows in place (facts content, conversation
+        transcripts/summaries, conflict text), then VACUUM to scrub freed pages.
+        Idempotent — already-encrypted rows are skipped."""
+        if self._crypt() is None:
+            return {"error": "encryption unavailable (cryptography not installed)"}
+        pre = self._ENC_PREFIX
+        n_f = n_c = n_x = 0
+        for r in self.conn.execute("SELECT id, content FROM facts").fetchall():
+            c = r["content"]
+            if isinstance(c, str) and c and not c.startswith(pre):
+                self.conn.execute("UPDATE facts SET content=? WHERE id=?",
+                                  (self._enc(c), r["id"]))
+                n_f += 1
+        for r in self.conn.execute(
+                "SELECT id, raw_transcript, summary FROM conversations").fetchall():
+            sets, vals = [], []
+            if isinstance(r["raw_transcript"], str) and r["raw_transcript"] \
+                    and not r["raw_transcript"].startswith(pre):
+                sets.append("raw_transcript=?"); vals.append(self._enc(r["raw_transcript"]))
+            if isinstance(r["summary"], str) and r["summary"] \
+                    and not r["summary"].startswith(pre):
+                sets.append("summary=?"); vals.append(self._enc(r["summary"]))
+            if sets:
+                self.conn.execute(
+                    f"UPDATE conversations SET {', '.join(sets)} WHERE id=?",
+                    (*vals, r["id"]))
+                n_c += 1
+        for r in self.conn.execute(
+                "SELECT id, new_content FROM memory_conflicts").fetchall():
+            c = r["new_content"]
+            if isinstance(c, str) and c and not c.startswith(pre):
+                self.conn.execute("UPDATE memory_conflicts SET new_content=? WHERE id=?",
+                                  (self._enc(c), r["id"]))
+                n_x += 1
+        self.conn.commit()
+        self.conn.execute("VACUUM")   # scrub leftover plaintext from freed pages
+        return {"facts": n_f, "conversations": n_c, "conflicts": n_x}
+
     # --- write cycle (Part 5.1) ---
     def remember(self, content: str, category: str = "fact",
                  source: str = "user_taught", confidence: float = 1.0) -> dict:
@@ -154,11 +233,11 @@ class MemoryStore:
         cur = self.conn.execute(
             "INSERT INTO facts (content, category, source, confidence, created_at) "
             "VALUES (?, ?, ?, ?, ?)",
-            (content, category, source, confidence, _now()),
+            (self._enc(content), category, source, confidence, _now()),
         )
         self.conn.commit()
         fact_id = cur.lastrowid
-        self._index_vector(fact_id, content)
+        self._index_vector(fact_id, content)   # embed the PLAINTEXT (search intact)
         return fact_id
 
     def _flag_conflict(self, content: str, category: str,
@@ -166,7 +245,7 @@ class MemoryStore:
         cur = self.conn.execute(
             "INSERT INTO memory_conflicts (new_content, new_category, "
             "existing_fact_id, similarity, created_at) VALUES (?, ?, ?, ?, ?)",
-            (content, category, existing_fact_id, similarity, _now()),
+            (self._enc(content), category, existing_fact_id, similarity, _now()),
         )
         self.conn.commit()
         return cur.lastrowid
@@ -190,6 +269,7 @@ class MemoryStore:
             if row is None:
                 continue
             d = dict(row)
+            d["content"] = self._dec(d.get("content"))
             freq = min((d["reference_count"] or 0) / 10.0, 1.0)
             rec = self._recency_score(d["last_referenced"], now)
             cat = self._category_boost(d["category"], intent)
@@ -228,7 +308,13 @@ class MemoryStore:
             "LEFT JOIN facts f ON f.id = c.existing_fact_id "
             "WHERE c.status = 'pending' ORDER BY c.id DESC"
         ).fetchall()
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["new_content"] = self._dec(d.get("new_content"))
+            d["existing_content"] = self._dec(d.get("existing_content"))
+            out.append(d)
+        return out
 
     def supersede(self, old_fact_id: int, new_fact_id: int) -> None:
         """Mark old fact as superseded by new; drop old from the vector index."""
@@ -263,13 +349,22 @@ class MemoryStore:
         if not include_archived:
             q += " AND archived = 0"
         q += " ORDER BY id DESC"
-        return [dict(r) for r in self.conn.execute(q).fetchall()]
+        out = []
+        for r in self.conn.execute(q).fetchall():
+            d = dict(r)
+            d["content"] = self._dec(d.get("content"))
+            out.append(d)
+        return out
 
     def get_fact(self, fact_id: int) -> dict | None:
         row = self.conn.execute(
             "SELECT * FROM facts WHERE id = ?", (fact_id,)
         ).fetchone()
-        return dict(row) if row else None
+        if not row:
+            return None
+        d = dict(row)
+        d["content"] = self._dec(d.get("content"))
+        return d
 
     def _bump_references(self, ids: list[int]) -> None:
         if not ids:
@@ -312,8 +407,9 @@ class MemoryStore:
             "summary=CASE WHEN excluded.summary != '' THEN excluded.summary "
             "ELSE conversations.summary END, turn_count=excluded.turn_count, "
             "raw_transcript=excluded.raw_transcript",
-            (session_id, mode, _now(), summary, len(transcript),
-             json.dumps(transcript)),
+            (session_id, mode, _now(),
+             self._enc(summary) if summary else "", len(transcript),
+             self._enc(json.dumps(transcript))),
         )
         self.conn.commit()
 
@@ -337,7 +433,7 @@ class MemoryStore:
         if not row or not row["raw_transcript"]:
             return None
         try:
-            return row["session_id"], json.loads(row["raw_transcript"])
+            return row["session_id"], json.loads(self._dec(row["raw_transcript"]))
         except json.JSONDecodeError:
             return None
 
@@ -368,16 +464,17 @@ class MemoryStore:
         items = []
         for r in rows:
             try:
-                transcript = json.loads(r["raw_transcript"] or "[]")
+                transcript = json.loads(self._dec(r["raw_transcript"]) or "[]")
             except json.JSONDecodeError:
                 transcript = []
-            preview = (r["summary"] or "").strip() or self._first_user_text(transcript)
+            summary = self._dec(r["summary"] or "").strip()
+            preview = summary or self._first_user_text(transcript)
             items.append({
                 "session_id": r["session_id"],
                 "mode": r["mode"],
                 "ended_at": r["ended_at"],
                 "turn_count": r["turn_count"],
-                "summary": (r["summary"] or "").strip(),
+                "summary": summary,
                 "preview": preview[:140],
             })
         return items
@@ -391,7 +488,7 @@ class MemoryStore:
         if not row:
             return None
         try:
-            raw = json.loads(row["raw_transcript"] or "[]")
+            raw = json.loads(self._dec(row["raw_transcript"]) or "[]")
         except json.JSONDecodeError:
             raw = []
         exchanges = []
@@ -415,7 +512,7 @@ class MemoryStore:
             "started_at": row["started_at"],
             "ended_at": row["ended_at"],
             "turn_count": row["turn_count"],
-            "summary": (row["summary"] or "").strip(),
+            "summary": self._dec(row["summary"] or "").strip(),
             "messages": exchanges,
         }
 

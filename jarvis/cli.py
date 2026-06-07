@@ -279,6 +279,20 @@ def cmd_brief(jarvis: Jarvis, args) -> int:
     return 0
 
 
+def cmd_encrypt_db(jarvis: Jarvis, args) -> int:
+    """Encrypt existing plaintext rows in the memory DB (one-time migration)."""
+    print("Encrypting existing memory.db content at rest...")
+    res = jarvis.memory.migrate_encrypt()
+    if "error" in res:
+        print(f"  {res['error']}")
+        return 1
+    print(f"  facts encrypted        : {res['facts']}")
+    print(f"  conversations encrypted: {res['conversations']}")
+    print(f"  conflicts encrypted    : {res['conflicts']}")
+    print("Done. New writes are encrypted automatically; reads decrypt transparently.")
+    return 0
+
+
 def cmd_logs(jarvis: Jarvis, args) -> int:
     """The encrypted conversation archive: list, show one, or export-decrypt all."""
     log = jarvis.encrypted_log()
@@ -754,6 +768,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     br = sub.add_parser("brief", help="show the morning briefing now")
     br.set_defaults(func=cmd_brief)
+
+    ed = sub.add_parser("encrypt-db",
+                        help="encrypt existing memory.db content at rest (one-time)")
+    ed.set_defaults(func=cmd_encrypt_db)
 
     lg = sub.add_parser("logs", help="encrypted conversation archive (list/show/export)")
     lg.add_argument("--export", metavar="PATH",

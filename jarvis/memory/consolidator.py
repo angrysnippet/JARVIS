@@ -70,7 +70,7 @@ class Consolidator:
             (active,),
         ).fetchall()
         for r in rows:
-            self.store._index_vector(r["id"], r["content"])
+            self.store._index_vector(r["id"], self.store._dec(r["content"]))
         return len(rows)
 
     def _vacuum(self) -> bool:
