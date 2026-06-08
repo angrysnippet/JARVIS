@@ -529,44 +529,80 @@
     });
   }
 
+  let histPollTimer = null;     // auto-refresh ticker (while the list is open)
+  let histSig = null;           // signature of the last rendered list (diff guard)
+
+  function renderHistoryList(items) {
+    // Signature so we only re-render when the data actually changed — keeps the
+    // list from flickering / resetting scroll on every poll.
+    const sig = JSON.stringify(items.map((it) =>
+      [it.session_id, it.turn_count, it.ended_at, it.preview]));
+    if (sig === histSig) return;
+    histSig = sig;
+    if (!items.length) {
+      histList.innerHTML =
+        '<div class="hist-empty">No past conversations yet.<br>' +
+        'Chats are saved automatically as you talk — by text, voice, or the eye.</div>';
+      return;
+    }
+    histList.innerHTML = "";
+    items.forEach((it) => {
+      const card = document.createElement("div");
+      card.className = "hist-item";
+      const top = document.createElement("div");
+      top.className = "hi-top";
+      const mode = document.createElement("span");
+      mode.className = "hi-mode";
+      mode.textContent = it.mode || "personal";
+      const when = document.createElement("span");
+      when.className = "hi-when";
+      when.textContent = fmtWhen(it.ended_at);
+      const turns = document.createElement("span");
+      turns.className = "hi-turns";
+      turns.textContent = (it.turn_count || 0) + " msgs";
+      top.appendChild(mode); top.appendChild(when); top.appendChild(turns);
+      const prev = document.createElement("div");
+      prev.className = "hi-preview";
+      prev.textContent = it.preview || "(no preview)";
+      card.appendChild(top); card.appendChild(prev);
+      card.onclick = () => openConversation(it.session_id);
+      histList.appendChild(card);
+    });
+  }
+
+  function loadHistoryList() {
+    return Promise.resolve(window.pywebview.api.history_list(50))
+      .then((items) => renderHistoryList(items || []))
+      .catch(() => {});
+  }
+
+  function startHistoryPolling() {
+    if (histPollTimer) return;
+    // Re-fetch every few seconds so conversations from the orb (eye / listening,
+    // a separate process) show up here automatically, no reopening needed.
+    histPollTimer = setInterval(() => {
+      if (!historyEl.classList.contains("hidden") &&
+          !histList.classList.contains("hidden")) {
+        loadHistoryList();
+      }
+    }, 3000);
+  }
+
+  function stopHistoryPolling() {
+    if (histPollTimer) { clearInterval(histPollTimer); histPollTimer = null; }
+  }
+
   function showHistoryList() {
     histTitle.textContent = "History";
     histDetail.classList.add("hidden");
     histList.classList.remove("hidden");
     histBack.classList.add("hidden");
-    histList.innerHTML = '<div class="hist-empty">Loading…</div>';
-    Promise.resolve(window.pywebview.api.history_list(50)).then((items) => {
-      items = items || [];
-      if (!items.length) {
-        histList.innerHTML =
-          '<div class="hist-empty">No past conversations yet.<br>' +
-          'Chats are saved automatically as you talk.</div>';
-        return;
-      }
-      histList.innerHTML = "";
-      items.forEach((it) => {
-        const card = document.createElement("div");
-        card.className = "hist-item";
-        const top = document.createElement("div");
-        top.className = "hi-top";
-        const mode = document.createElement("span");
-        mode.className = "hi-mode";
-        mode.textContent = it.mode || "personal";
-        const when = document.createElement("span");
-        when.className = "hi-when";
-        when.textContent = fmtWhen(it.ended_at);
-        const turns = document.createElement("span");
-        turns.className = "hi-turns";
-        turns.textContent = (it.turn_count || 0) + " msgs";
-        top.appendChild(mode); top.appendChild(when); top.appendChild(turns);
-        const prev = document.createElement("div");
-        prev.className = "hi-preview";
-        prev.textContent = it.preview || "(no preview)";
-        card.appendChild(top); card.appendChild(prev);
-        card.onclick = () => openConversation(it.session_id);
-        histList.appendChild(card);
-      });
-    });
+    if (!histList.firstChild) {
+      histList.innerHTML = '<div class="hist-empty">Loading…</div>';
+    }
+    histSig = null;            // force a fresh render on (re)entry
+    loadHistoryList();
+    startHistoryPolling();
   }
 
   function openConversation(sessionId) {
@@ -602,7 +638,7 @@
   }
 
   function openHistory() { historyEl.classList.remove("hidden"); showHistoryList(); }
-  function closeHistory() { historyEl.classList.add("hidden"); }
+  function closeHistory() { historyEl.classList.add("hidden"); stopHistoryPolling(); }
 
   $("historyBtn").addEventListener("click", openHistory);
   $("histClose").addEventListener("click", closeHistory);

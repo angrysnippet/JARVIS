@@ -1,5 +1,7 @@
 # User data — never commit
 data/memory.db
+data/memory.db-wal
+data/memory.db-shm
 data/chroma/
 data/audit.log
 data/*.log

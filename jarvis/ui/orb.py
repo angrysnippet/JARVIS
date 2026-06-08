@@ -6,6 +6,10 @@ streaming replies, screen-vision (👁), web/browser/shell tools, OS mouse+keybo
 control, and the 🛡 permission gate. Click to talk, right-click for the menu
 (type, look at screen, action permissions), drag to move. Click while it's busy
 to stop it.
+
+The eye is built right in: a small animated eye sits to the orb's left. Click it
+to have Jarvis read your screen (the same kernel vision path as the menu / app),
+and it blinks/scans/greens-up to mirror what the look turn is doing.
 """
 from __future__ import annotations
 
@@ -17,11 +21,33 @@ import tkinter as tk
 from PIL import ImageTk
 
 from ..kernel import JarvisSession
+from .eye import render_eye
 from .orb_render import OrbRenderer
 
 ORB = 240                    # orb image size (px)
 CAPTION_H = 84               # caption area height below the orb
+EYE = 96                     # integrated eye size (px), sits left of the orb
+EYE_GAP = 10                 # space between the eye and the orb
 TRANSPARENT = "black"        # this colour is keyed out to transparency
+
+
+def _enable_dpi_awareness() -> None:
+    """Make this process DPI-aware on Windows (no-op elsewhere).
+
+    Tk isn't DPI-aware, so under display scaling Windows lies to it: winfo_screen*
+    report logical pixels and our geometry math lands in the wrong place (the orb
+    drifts off the bottom-right corner / behind other windows). Declaring the
+    process DPI-aware makes those queries return real physical pixels. Must run
+    before the first Tk root is created.
+    """
+    import ctypes
+    try:                                    # Windows 8.1+: per-process, system DPI
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except (AttributeError, OSError):
+        try:                                # older Windows fallback
+            ctypes.windll.user32.SetProcessDPIAware()
+        except (AttributeError, OSError):
+            pass                            # non-Windows or already set — fine
 
 
 class JarvisOrb:
@@ -38,6 +64,8 @@ class JarvisOrb:
         self._reply = ""            # streamed reply accumulator
         self._t0 = time.time()
         self._photo = None
+        self._eye_photo = None
+        self.eye_state = "idle"     # idle|looking|done|error (the built-in eye)
         self._drag = None
         self.log_path = jarvis.config.data_dir / "orb.log"
 
@@ -60,6 +88,7 @@ class JarvisOrb:
 
     # --- window ---
     def _build_window(self):
+        _enable_dpi_awareness()
         self.root = tk.Tk()
         self.root.title("Jarvis")
         self.root.overrideredirect(True)               # frameless
@@ -71,17 +100,24 @@ class JarvisOrb:
         self.root.config(bg=TRANSPARENT)
 
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        w, h = ORB, ORB + CAPTION_H
+        # The eye sits to the left of the orb, both inside one window.
+        orb_x = EYE + EYE_GAP
+        w, h = orb_x + ORB, ORB + CAPTION_H
         self.root.geometry(f"{w}x{h}+{sw - w - 40}+{sh - h - 80}")
 
         self.orb_label = tk.Label(self.root, bg=TRANSPARENT, bd=0,
                                   highlightthickness=0, cursor="hand2")
-        self.orb_label.place(x=0, y=0, width=ORB, height=ORB)
+        self.orb_label.place(x=orb_x, y=0, width=ORB, height=ORB)
+
+        # the built-in eye — vertically centred against the orb
+        self.eye_label = tk.Label(self.root, bg=TRANSPARENT, bd=0,
+                                  highlightthickness=0, cursor="hand2")
+        self.eye_label.place(x=0, y=(ORB - EYE) // 2, width=EYE, height=EYE)
 
         self.cap_label = tk.Label(self.root, bg=TRANSPARENT, fg="#e5e7eb",
-                                  font=("Segoe UI", 10), wraplength=ORB - 10,
+                                  font=("Segoe UI", 10), wraplength=w - 10,
                                   justify="center")
-        self.cap_label.place(x=0, y=ORB, width=ORB, height=CAPTION_H)
+        self.cap_label.place(x=0, y=ORB, width=w, height=CAPTION_H)
 
         for wdg in (self.orb_label, self.cap_label):
             wdg.bind("<ButtonPress-1>", self._press)
@@ -89,6 +125,12 @@ class JarvisOrb:
             wdg.bind("<ButtonRelease-1>", self._release)
             wdg.bind("<Button-3>", self._menu)
             wdg.bind("<Double-Button-1>", lambda e: self.activate())
+        # the eye: click = look at screen; drag still moves the whole window
+        self.eye_label.bind("<ButtonPress-1>", self._eye_press)
+        self.eye_label.bind("<B1-Motion>", self._drag_move)
+        self.eye_label.bind("<ButtonRelease-1>", self._eye_release)
+        self.eye_label.bind("<Button-3>", self._menu)
+        self.eye_label.bind("<Double-Button-1>", lambda e: self._look())
         self.root.bind("<Escape>", lambda e: self.quit())
         self.root.bind("<space>", lambda e: self.activate())
 
@@ -137,12 +179,27 @@ class JarvisOrb:
     def _menu(self, e):
         self.menu.tk_popup(e.x_root, e.y_root)
 
+    # --- the built-in eye: drag to move, click (no drag) to look ---
+    def _eye_press(self, e):
+        self._drag = (e.x_root, e.y_root, self.root.winfo_x(),
+                      self.root.winfo_y(), False)
+
+    def _eye_release(self, e):
+        drag = self._drag
+        self._drag = None
+        if drag is None or drag[4]:     # a real drag, not a click
+            return
+        self._log("eye clicked")
+        self._look()
+
     # --- animation loop (main thread) ---
     def _animate(self):
         t = time.time() - self._t0
         img = self.renderer.render(self.state, t, self.level)
         self._photo = ImageTk.PhotoImage(img)
         self.orb_label.config(image=self._photo)
+        self._eye_photo = ImageTk.PhotoImage(render_eye(EYE, self.eye_state, t))
+        self.eye_label.config(image=self._eye_photo)
         if self.cap_label.cget("text") != self.caption:
             self.cap_label.config(text=self.caption)
         if self.state == "speaking":
@@ -210,6 +267,7 @@ class JarvisOrb:
     def _look(self):
         if self.busy:
             return
+        self.eye_state = "looking"
         self.session.see_async()
 
     def _type_dialog(self):
@@ -251,6 +309,8 @@ class JarvisOrb:
             self.busy = True
             self.state = "listening" if st == "listening" else "thinking"
             self.caption = ev.get("text") or "Working..."
+            if st == "looking":
+                self.eye_state = "looking"
         elif t == "tool":
             self.state = "thinking"
             self.caption = f"using {ev.get('name')}..."
@@ -261,6 +321,10 @@ class JarvisOrb:
         elif t == "assistant":
             self.caption = f"Jarvis: {(ev.get('text') or '')[:160]}"
             self.state, self.busy = "speaking", False
+            if ev.get("mode") == "vision":
+                bad = str(ev.get("text") or "").startswith("ERROR")
+                self.eye_state = "error" if bad else "done"
+                threading.Timer(2.0, self._eye_to_idle).start()
             threading.Timer(1.2, self._to_idle).start()
         elif t == "suggest":
             self.busy, self.state = False, "idle"
@@ -277,12 +341,19 @@ class JarvisOrb:
         elif t == "error":
             self.state, self.busy = "error", False
             self.caption = (ev.get("text") or "error")[:140]
+            if self.eye_state == "looking":
+                self.eye_state = "error"
+                threading.Timer(2.0, self._eye_to_idle).start()
         elif t == "action_policy":
             self.caption = f"Computer actions: {ev.get('policy')}"
 
     def _to_idle(self):
         if not self.busy and self.state in ("speaking", "error"):
             self.state = "idle"
+
+    def _eye_to_idle(self):
+        if self.eye_state in ("done", "error"):
+            self.eye_state = "idle"
 
     def quit(self):
         try:

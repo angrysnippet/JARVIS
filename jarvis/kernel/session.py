@@ -41,6 +41,21 @@ Event = dict[str, Any]
 REFLECT_EVERY = 4   # deepen the self-model every N replies (plus on shutdown)
 
 
+def _tidy_truncation(text: str) -> str:
+    """If a reply was cut off by the length cap (ends mid-sentence), trim back to
+    the last complete sentence so it doesn't read/sound abruptly clipped. Only
+    trims when a sentence boundary exists reasonably late in the text — otherwise
+    the reply is left as-is."""
+    t = (text or "").rstrip()
+    if not t or t[-1] in ".!?\"')]}…":
+        return t
+    cut = max(t.rfind(c) for c in ".!?")
+    # Only trim if it keeps most of the reply (avoid gutting a short answer).
+    if cut >= 40 and cut >= int(len(t) * 0.6):
+        return t[:cut + 1]
+    return t
+
+
 class JarvisSession:
     def __init__(self, jarvis: Jarvis,
                  on_event: Callable[[Event], None] | None = None,
@@ -168,7 +183,7 @@ class JarvisSession:
                         "status", state="progress", text=m),
                     keep_history=True,
                 )
-                reply = reply or "(no reply)"
+                reply = _tidy_truncation(reply) or "(no reply)"
                 self.emit("assistant", text=reply,
                           mode=getattr(mode, "value", str(mode)))
                 self.jarvis.persist_conversation()   # crash-safe: save every turn
@@ -236,15 +251,29 @@ class JarvisSession:
 
     # --- screen vision (eye -> same transcript) ---
     def see_screen(self, question: str | None = None) -> None:
-        self.emit("user", text=("👁 " + (question or "What's on my screen?")))
+        user_text = "👁 " + (question or "What's on my screen?")
+        self.emit("user", text=user_text)
         self.emit("status", state="looking", text="Looking at your screen...")
         try:
-            result = self.jarvis.see_screen(question)
+            # Stream the description so the eye fills in live instead of waiting
+            # for the whole reply — the same delta path the text brain uses.
+            result = self.jarvis.see_screen(
+                question, on_text=lambda d: self.emit("delta", text=d))
         except Exception as e:
             result = f"ERROR: {e}"
         self.emit("assistant", text=result, mode="vision")
-        if self.speak_enabled and not str(result).startswith("ERROR"):
-            self._speak(result)
+        # Record the look in the transcript + history (it goes through a different
+        # path than submit(), so it must save itself) — so eye conversations show
+        # up in History too, and follow-up turns have the description as context.
+        if not str(result).startswith("ERROR"):
+            try:
+                self.jarvis._messages.append({"role": "user", "content": user_text})
+                self.jarvis._messages.append({"role": "assistant", "content": result})
+                self.jarvis.persist_conversation()
+            except Exception:
+                pass
+            if self.speak_enabled:
+                self._speak(result)
 
     def see_async(self, question: str | None = None) -> None:
         threading.Thread(target=self.see_screen, args=(question,),

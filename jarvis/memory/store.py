@@ -73,8 +73,20 @@ def _parse_ts(value) -> datetime | None:
 class MemoryStore:
     def __init__(self, db_path: Path, embedder=None, config=None):
         self.db_path = db_path
-        self.conn = sqlite3.connect(db_path)
+        # check_same_thread=False: the interactive surfaces (orb, app) run turns
+        # on WORKER threads, so persistence/recall happen off the main thread.
+        # With the default (True) every such write raised ProgrammingError and was
+        # silently swallowed — so orb/app conversations never saved. We don't reuse
+        # cursors across calls, so sharing the connection is safe. WAL mode lets a
+        # second process (orb while the app is open) read fresh data and reduces
+        # "database is locked" when both write; timeout waits out brief locks.
+        self.conn = sqlite3.connect(db_path, check_same_thread=False, timeout=5.0)
         self.conn.row_factory = sqlite3.Row
+        try:
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA synchronous=NORMAL")
+        except sqlite3.DatabaseError:
+            pass
         self._init_schema()
         self.embedder = embedder or get_embedding_provider(config)
         self.vectors = LocalVectorStore(self.conn)

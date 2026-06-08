@@ -101,6 +101,10 @@ class Jarvis:
         prefer_cloud routes a high-reasoning turn to the frontier model *when a
         key is set* (Decision #3) -- otherwise it stays local. If the cloud call
         fails (no credits, network), it falls back to the local brain."""
+        # Cap chat reply length so spoken replies stay snappy (voice surfaces) and
+        # generation doesn't run long. Chat-only: team/playbooks/memory paths
+        # don't pass this, so their outputs stay full-length. None = uncapped.
+        chat_cap = self.config.get("brain", "chat_max_tokens", default=None)
         if prefer_cloud and self.cloud_available():
             try:
                 return self._cloud_brain().run(
@@ -110,7 +114,8 @@ class Jarvis:
                 local = self._local_brain()
                 if local.available() and local.has_model():
                     return local.run(self._flatten_system(system_blocks), messages,
-                                     registry=registry, on_text=on_text, on_tool=on_tool)
+                                     registry=registry, on_text=on_text,
+                                     on_tool=on_tool, num_predict=chat_cap)
                 raise RuntimeError(f"Cloud brain failed and no local fallback: {e}")
         prefer_local = self.config.get("brain", "prefer_local", default=False)
         local = self._local_brain()
@@ -120,7 +125,8 @@ class Jarvis:
                     f"Ollama is running but the model '{local.model}' isn't pulled. "
                     f"Run:  ollama pull {local.model}")
             return local.run(self._flatten_system(system_blocks), messages,
-                             registry=registry, on_text=on_text, on_tool=on_tool)
+                             registry=registry, on_text=on_text, on_tool=on_tool,
+                             num_predict=chat_cap)
         if self.config.anthropic_api_key:
             return self._cloud_brain().run(
                 system_blocks=system_blocks, messages=messages,
@@ -297,7 +303,8 @@ class Jarvis:
         return self.memory.recall(query, top_k=top_k)
 
     # --- Perception: let Jarvis see the screen (only when invoked) ---
-    def see_screen(self, question: str | None = None, bbox: tuple | None = None) -> str:
+    def see_screen(self, question: str | None = None, bbox: tuple | None = None,
+                   on_text: Callable[[str], None] | None = None) -> str:
         from .core.screen import capture_png, screen_capture_available
         from .brain.vision_llm import LocalVision
         if not screen_capture_available():
@@ -315,9 +322,10 @@ class Jarvis:
         except RuntimeError as e:
             return f"ERROR: {e}"
         prompt = question or (
-            "This is a screenshot of Aditya's screen. Describe what's on it concisely, "
-            "and point out anything he likely needs help with (errors, problems, next steps).")
-        return vis.see(prompt, png)
+            "This is a screenshot of Aditya's screen. In 2-4 short sentences say what's "
+            "on it and flag anything he likely needs help with (errors, problems, next "
+            "steps). Be concise.")
+        return vis.see(prompt, png, on_text=on_text)
 
     # --- Minimum Jarvis Loop: daily container for the 30-day experiment ---
     def journal(self):

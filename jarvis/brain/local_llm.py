@@ -100,13 +100,19 @@ class LocalBrain:
         return r.json().get("message", {}).get("content", "")
 
     def _stream_chat(self, convo: list[dict], tools: list[dict],
-                     on_text: Callable[[str], None]) -> tuple[str, list[dict]]:
+                     on_text: Callable[[str], None],
+                     num_predict: int | None = None) -> tuple[str, list[dict]]:
         """One streamed /api/chat call. Emits content tokens to ``on_text`` as
         they arrive and returns the full (content, tool_calls). Streaming is the
         Phase-3 latency win: first tokens reach the UI in ~1s instead of after
-        the whole reply."""
-        payload = self._payload(convo, stream=True,
-                                **({"tools": tools} if tools else {}))
+        the whole reply. ``num_predict`` caps output length (keeps voice replies
+        snappy); None = no cap."""
+        extra: dict = {}
+        if tools:
+            extra["tools"] = tools
+        if num_predict is not None:
+            extra["options"] = {"num_predict": num_predict}
+        payload = self._payload(convo, stream=True, **extra)
         content_parts: list[str] = []
         tool_calls: list[dict] = []
         with requests.post(self.endpoint, json=payload, timeout=self.timeout,
@@ -133,17 +139,20 @@ class LocalBrain:
 
     def run(self, system_text: str, messages: list[dict], registry=None,
             on_text: Callable[[str], None] | None = None,
-            on_tool: Callable[[str, dict], None] | None = None) -> str:
+            on_tool: Callable[[str, dict], None] | None = None,
+            num_predict: int | None = None) -> str:
         """Agentic loop mirroring CloudBrain.run. ``messages`` is mutated in
         place to include assistant + tool turns. ``on_text`` now receives
-        streamed token *deltas*, not the whole reply."""
+        streamed token *deltas*, not the whole reply. ``num_predict`` caps reply
+        length per turn (snappier voice); None = uncapped."""
         on_text = on_text or (lambda s: None)
         tools = _to_ollama_tools(registry.anthropic_schemas()) if registry else []
         convo = [{"role": "system", "content": system_text}, *messages]
         final_parts: list[str] = []
 
         for _ in range(MAX_TOOL_ITERATIONS):
-            content, tool_calls = self._stream_chat(convo, tools, on_text)
+            content, tool_calls = self._stream_chat(convo, tools, on_text,
+                                                    num_predict=num_predict)
 
             convo.append({"role": "assistant", "content": content,
                           **({"tool_calls": tool_calls} if tool_calls else {})})

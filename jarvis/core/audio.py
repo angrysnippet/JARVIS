@@ -91,15 +91,34 @@ class Microphone:
         sd.wait()
         return np.asarray(rec).reshape(-1)
 
+    # Speech must exceed the tracked noise floor by this factor to count as
+    # speech. The single most important knob for "stops when I stop talking":
+    # a fixed threshold can't tell a noisy room from speech; a relative one can.
+    VAD_MARGIN = 3.0
+
+    @staticmethod
+    def _rms(frame: np.ndarray) -> float:
+        if frame.dtype == np.int16:
+            frame = frame.astype(np.float32) / 32768.0
+        return float(np.sqrt(np.mean(np.square(frame)))) if frame.size else 0.0
+
     def record_until_silence(self, vad: EnergyVAD | None = None) -> np.ndarray:
-        """Record until `silence_ms` of trailing silence (or max length), using a
-        callback-driven stream (the reliable PortAudio pattern)."""
+        """Record until `silence_ms` of trailing silence (or max length).
+
+        The speech gate AUTO-CALIBRATES to the room: it tracks the running noise
+        floor (the quietest recent energy) and treats a frame as speech only when
+        it rises well above that floor. This is what makes Jarvis stop promptly
+        after you finish — a fixed threshold (the old behaviour) mistook a noisy
+        mic/room for endless speech and recorded until the 30s cap.
+        """
         import queue
         import time as _time
 
         sd = self._ensure()
         cfg = self.config
-        vad = vad or EnergyVAD()
+        # The configured threshold is now just an ABSOLUTE floor (a hard minimum
+        # so a dead-silent mic can't drive the relative threshold to ~0).
+        abs_floor = (vad.threshold if vad is not None else 0.004)
         q: "queue.Queue" = queue.Queue()
 
         def cb(indata, frames, time_info, status):
@@ -109,6 +128,7 @@ class Microphone:
         silent_ms = 0
         spoken_ms = 0
         spoken = False
+        noise_floor: float | None = None
         start = _time.time()
         with sd.InputStream(samplerate=cfg.sample_rate, channels=cfg.channels,
                             dtype="int16", blocksize=cfg.frame_samples,
@@ -119,14 +139,28 @@ class Microphone:
                 except queue.Empty:
                     continue
                 collected.append(frame)
-                if vad.is_speech(frame):
+                rms = self._rms(frame)
+
+                # Track the noise floor: follow the quietest energy seen, with a
+                # slow upward leak so it adapts if the room gets louder. Self-
+                # calibrating, so it never assumes the first frames are silence.
+                if noise_floor is None:
+                    noise_floor = max(rms, 1e-4)
+                else:
+                    noise_floor = min(noise_floor, rms)   # follow the quietest
+                    noise_floor *= 1.0008                  # slow upward leak/frame
+
+                threshold = max(noise_floor * self.VAD_MARGIN, abs_floor)
+                if rms >= threshold:
                     spoken = True
                     spoken_ms += cfg.frame_ms
                     silent_ms = 0
                 elif spoken:
                     silent_ms += cfg.frame_ms
-                # Only end on trailing silence AFTER a minimum listening window and
-                # at least some real speech — so it can't cut you off mid-sentence.
+
+                # End on trailing silence, but only after a brief minimum window
+                # and once we've actually heard speech — so it can't clip the
+                # start of your sentence.
                 elapsed = _time.time() - start
                 if (silent_ms >= cfg.silence_ms and elapsed >= cfg.min_utterance_s
                         and spoken_ms >= 300):

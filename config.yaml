@@ -30,11 +30,17 @@ brain:
   # Local-first: use the free Ollama brain when it's reachable, and fall back to
   # the cloud (Claude) only if Ollama isn't running. Set false to always use cloud.
   prefer_local: true
+  # Cap the length of a CHAT reply (tokens). Keeps the orb's spoken answers short
+  # and snappy instead of long essays that take seconds to generate AND to speak.
+  # Only affects conversation; audit/team/week/playbooks stay full-length. Lower
+  # for terser voice replies (~200), raise/remove (null) for longer ones.
+  chat_max_tokens: 320
   # Frontier opt-in (Decision #3): which tasks use the cloud brain WHEN an
-  # ANTHROPIC_API_KEY is set. 'chat' routes the orb/app's main conversation to
-  # Claude too (better reasoning + reliable multi-step/computer use). No key =
-  # everything stays local + free regardless of this list.
-  cloud_for: [audit, team, week, chat]
+  # ANTHROPIC_API_KEY is set. 'chat' would route the orb/app's main conversation
+  # to Claude; left OUT so chat stays on the local brain (qwen3:8b) — no network
+  # round-trip, instant first token since the model is kept warm in VRAM. The
+  # heavy-reasoning tasks (audit/team/week) still use the cloud when a key is set.
+  cloud_for: [audit, team, week]
 
 context:
   token_budget: 12000        # target context size for Personal mode
@@ -62,18 +68,20 @@ playbooks:
 
 voice:
   sample_rate: 16000
-  silence_ms: 2000           # trailing silence that ends an utterance (higher = won't
-                             # cut you off when you pause mid-sentence to think)
-  min_utterance_s: 2.5       # never stop listening before this many seconds (so it
-                             # can't cut you off right after you start speaking)
-  vad_threshold: 0.0035      # RMS energy gate (lower = more sensitive; your mic is
-                             # low-gain so quiet speech was being read as silence)
+  silence_ms: 800            # trailing silence that ends an utterance — short so Jarvis
+                             # stops promptly once you stop talking (was 2000 = sluggish)
+  min_utterance_s: 0.6       # never stop listening before this many seconds (just enough
+                             # that it can't cut you off the instant you start speaking)
+  vad_threshold: 0.004       # ABSOLUTE-MINIMUM RMS to count as speech. The VAD now also
+                             # auto-calibrates to your room's noise floor each capture, so
+                             # background hum no longer reads as endless "speech".
   record_seconds: 5          # orb: fixed recording window after you click/press space
   wake_word:
     model: hey_jarvis        # bundled openWakeWord name, or a path to a .onnx/.tflite
     threshold: 0.6
   stt:
-    model: small             # faster-whisper size (tiny/base/small/medium/large)
+    model: base              # faster-whisper size (tiny/base/small/medium/large) — 'base'
+                             # transcribes ~2x faster than 'small' with good accuracy
     device: cpu              # cpu (reliable) or cuda (needs CUDA + cuBLAS DLLs)
     compute_type: int8       # int8 on cpu; float16 on cuda
     min_confidence: 0.6      # below this, Jarvis asks "Did you say X?"
