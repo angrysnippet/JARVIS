@@ -80,6 +80,26 @@
   }
   .row.jarvis.error .bubble { border-color: #7f1d1d; background: #1b1112; color: #fecaca; }
 
+  /* rendered Markdown inside Jarvis bubbles (no raw ## ** in the chat/history) */
+  .bubble.md { white-space: normal; }
+  .bubble.md > :first-child { margin-top: 0; }
+  .bubble.md > :last-child { margin-bottom: 0; }
+  .bubble.md p, .bubble.md div { margin: 0 0 6px; }
+  .bubble.md b, .bubble.md strong { color: #fff; font-weight: 700; }
+  .bubble.md .md-h { font-weight: 700; color: #fff; margin: 8px 0 4px; font-size: 15px; }
+  .bubble.md ul, .bubble.md ol { margin: 4px 0 6px; padding-left: 20px; }
+  .bubble.md li { margin: 2px 0; }
+  .bubble.md code {
+    background: #0c1018; border: 1px solid var(--line); border-radius: 5px;
+    padding: 1px 5px; font-family: ui-monospace, Consolas, monospace; font-size: 13px;
+  }
+  .bubble.md pre {
+    background: #0c1018; border: 1px solid var(--line); border-radius: 8px;
+    padding: 9px 11px; margin: 6px 0; overflow-x: auto;
+  }
+  .bubble.md pre code { background: none; border: 0; padding: 0; }
+  .bubble.md a { color: var(--accent); }
+
   /* status / thinking line */
   #status {
     min-height: 18px; padding: 0 18px 6px; color: var(--muted);
@@ -325,6 +345,61 @@
     return b;
   }
 
+  // ---- lightweight Markdown -> HTML (so ## ** *** render, not shown raw) ----
+  function escapeHtml(s) {
+    return (s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+  function mdInline(s) {           // s is already HTML-escaped
+    s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+    s = s.replace(/__([^_]+)__/g, "<b>$1</b>");
+    s = s.replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<i>$2</i>");
+    s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g,
+      '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    return s;
+  }
+  function mdToHtml(src) {
+    const lines = escapeHtml(src).split("\n");
+    let html = "", inUl = false, inOl = false, inCode = false, code = "";
+    const closeLists = () => {
+      if (inUl) { html += "</ul>"; inUl = false; }
+      if (inOl) { html += "</ol>"; inOl = false; }
+    };
+    for (const line of lines) {
+      if (/^\s*```/.test(line)) {
+        if (inCode) { html += "<pre><code>" + code + "</code></pre>"; code = ""; inCode = false; }
+        else { closeLists(); inCode = true; }
+        continue;
+      }
+      if (inCode) { code += line + "\n"; continue; }
+      const h = line.match(/^\s*(#{1,6})\s+(.*)$/);
+      if (h) { closeLists(); html += '<div class="md-h">🔹 ' + mdInline(h[2]) + "</div>"; continue; }
+      const ul = line.match(/^\s*[-*+]\s+(.*)$/);
+      if (ul) {
+        if (inOl) { html += "</ol>"; inOl = false; }
+        if (!inUl) { html += "<ul>"; inUl = true; }
+        html += "<li>" + mdInline(ul[1]) + "</li>"; continue;
+      }
+      const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+      if (ol) {
+        if (inUl) { html += "</ul>"; inUl = false; }
+        if (!inOl) { html += "<ol>"; inOl = true; }
+        html += "<li>" + mdInline(ol[1]) + "</li>"; continue;
+      }
+      if (line.trim() === "") { closeLists(); continue; }
+      closeLists();
+      html += "<div>" + mdInline(line) + "</div>";
+    }
+    if (inCode) html += "<pre><code>" + code + "</code></pre>";
+    closeLists();
+    return html;
+  }
+  function setMarkdown(bubble, text) {
+    bubble.classList.add("md");
+    bubble.innerHTML = mdToHtml(text || "");
+    return bubble;
+  }
+
   function setStatus(text) {
     if (!text) { statusEl.innerHTML = ""; return; }
     statusEl.innerHTML =
@@ -448,9 +523,9 @@
       case "assistant":
         setStatus("");
         micBtn.classList.remove("live");
-        // finalize with the authoritative full reply (or create one if nothing streamed)
-        if (liveBubble) { liveBubble.textContent = ev.text; }
-        else { addBubble("jarvis", ev.text); }
+        // finalize with the authoritative full reply, rendered as Markdown so
+        // **bold**/## headings show formatted instead of as raw symbols.
+        setMarkdown(liveBubble || addBubble("jarvis", ""), ev.text);
         liveBubble = null;
         if (ev.mode && ev.mode !== "vision") setModePill(ev.mode);
         subtitle.textContent = "ready";
@@ -626,7 +701,9 @@
         row.className = "row " + (m.role === "user" ? "me" : "jarvis");
         const b = document.createElement("div");
         b.className = "bubble";
-        b.textContent = m.text;
+        // Render Jarvis replies as Markdown; keep the user's own text verbatim.
+        if (m.role === "user") b.textContent = m.text;
+        else setMarkdown(b, m.text);
         row.appendChild(b);
         histDetail.appendChild(row);
       });

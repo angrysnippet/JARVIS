@@ -133,6 +133,8 @@ class SapiTTS:
             self._proc = None
 
     def speak(self, text: str) -> None:
+        from .textfmt import speech_text
+        text = speech_text(text)          # strip Markdown so it's not read aloud
         if not text.strip():
             return
         self._stop.clear()
@@ -191,6 +193,8 @@ class PiperTTS:
         return path
 
     def speak(self, text: str) -> None:
+        from .textfmt import speech_text
+        text = speech_text(text)          # strip Markdown so it's not read aloud
         if not text.strip():
             return
         self._stop.clear()
