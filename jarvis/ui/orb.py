@@ -7,28 +7,75 @@ control, and the 🛡 permission gate. Click to talk, right-click for the menu
 (type, look at screen, action permissions), drag to move. Click while it's busy
 to stop it.
 
-The eye is built right in: a small animated eye sits to the orb's left. Click it
-to have Jarvis read your screen (the same kernel vision path as the menu / app),
-and it blinks/scans/greens-up to mirror what the look turn is doing.
+The eye is built right IN: normally the orb is just a glowing orb, but when Jarvis
+is asked to look at the screen it opens an eye in the orb's centre — the lids part,
+the eyeball scans around as it reads, and it blinks — then closes back to a plain
+orb when it's done. Driven entirely by the kernel's vision state.
 """
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 import tkinter as tk
 
-from PIL import ImageTk
+from PIL import Image, ImageChops, ImageDraw, ImageTk
 
 from ..kernel import JarvisSession
-from .eye import render_eye
 from .orb_render import OrbRenderer
 
 ORB = 240                    # orb image size (px)
 CAPTION_H = 84               # caption area height below the orb
-EYE = 96                     # integrated eye size (px), sits left of the orb
-EYE_GAP = 10                 # space between the eye and the orb
 TRANSPARENT = "black"        # this colour is keyed out to transparency
+
+# Iris colour while the eye is open, by vision state.
+EYE_IRIS = {
+    "looking": (96, 178, 255),   # bright blue while scanning
+    "done":    (52, 211, 153),   # green when it's read the screen
+    "error":   (248, 113, 113),  # red on failure
+}
+
+
+def render_eye_overlay(size: int, openness: float, lx: float, ly: float,
+                       iris_rgb: tuple[int, int, int]) -> "Image.Image | None":
+    """An eye to overlay on the orb's centre.
+
+    ``openness`` 0..1 (0 = lids shut, eye gone), ``lx``/``ly`` in -1..1 give the
+    gaze direction (so the eyeball can scan). Returns an RGBA image, or None when
+    the eye is effectively closed (so the orb shows plain).
+    """
+    if openness <= 0.04:
+        return None
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    c = size / 2.0
+    ew = size * 0.33                       # eye half-width (horizontal)
+    eh = size * 0.20 * openness            # half-height shrinks as the lids close
+    ir = size * 0.16                       # iris radius
+    lx = max(-1.0, min(1.0, lx))
+    ly = max(-1.0, min(1.0, ly))
+    ix = c + lx * (ew - ir * 0.7)          # iris travels within the eye
+    iy = c + ly * (size * 0.05)
+
+    # sclera (eye white) + faint rim for depth
+    d.ellipse([c - ew, c - eh, c + ew, c + eh], fill=(236, 241, 250, 255))
+    # iris, darker ring, pupil, highlight
+    d.ellipse([ix - ir, iy - ir, ix + ir, iy + ir], fill=iris_rgb + (255,))
+    ring = tuple(int(x * 0.62) for x in iris_rgb)
+    d.ellipse([ix - ir, iy - ir, ix + ir, iy + ir], outline=ring + (255,), width=2)
+    pr = ir * 0.46
+    d.ellipse([ix - pr, iy - pr, ix + pr, iy + pr], fill=(9, 13, 21, 255))
+    hr = pr * 0.5
+    d.ellipse([ix - pr * 0.45 - hr, iy - pr * 0.55 - hr,
+               ix - pr * 0.45 + hr, iy - pr * 0.55 + hr], fill=(255, 255, 255, 235))
+
+    # Clip everything to the almond eye outline, so as the lids close (eh -> 0)
+    # the eye narrows to a slit and vanishes — a natural blink/close.
+    mask = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(mask).ellipse([c - ew, c - eh, c + ew, c + eh], fill=255)
+    img.putalpha(ImageChops.multiply(img.getchannel("A"), mask))
+    return img
 
 
 def _enable_dpi_awareness() -> None:
@@ -64,9 +111,10 @@ class JarvisOrb:
         self._reply = ""            # streamed reply accumulator
         self._t0 = time.time()
         self._photo = None
-        self._eye_photo = None
-        self.eye_state = "idle"     # idle|looking|done|error (the built-in eye)
+        self.eye_state = "idle"     # idle|looking|done|error (the in-orb eye)
+        self._eye_open = 0.0        # animated 0..1 lid openness (eased)
         self._drag = None
+        self._app_proc = None       # the full Jarvis app window, if launched from here
         self.log_path = jarvis.config.data_dir / "orb.log"
 
         # The kernel: one brain/tools/memory, shared with every other surface.
@@ -100,24 +148,17 @@ class JarvisOrb:
         self.root.config(bg=TRANSPARENT)
 
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        # The eye sits to the left of the orb, both inside one window.
-        orb_x = EYE + EYE_GAP
-        w, h = orb_x + ORB, ORB + CAPTION_H
+        w, h = ORB, ORB + CAPTION_H
         self.root.geometry(f"{w}x{h}+{sw - w - 40}+{sh - h - 80}")
 
         self.orb_label = tk.Label(self.root, bg=TRANSPARENT, bd=0,
                                   highlightthickness=0, cursor="hand2")
-        self.orb_label.place(x=orb_x, y=0, width=ORB, height=ORB)
-
-        # the built-in eye — vertically centred against the orb
-        self.eye_label = tk.Label(self.root, bg=TRANSPARENT, bd=0,
-                                  highlightthickness=0, cursor="hand2")
-        self.eye_label.place(x=0, y=(ORB - EYE) // 2, width=EYE, height=EYE)
+        self.orb_label.place(x=0, y=0, width=ORB, height=ORB)
 
         self.cap_label = tk.Label(self.root, bg=TRANSPARENT, fg="#e5e7eb",
-                                  font=("Segoe UI", 10), wraplength=w - 10,
+                                  font=("Segoe UI", 10), wraplength=ORB - 10,
                                   justify="center")
-        self.cap_label.place(x=0, y=ORB, width=w, height=CAPTION_H)
+        self.cap_label.place(x=0, y=ORB, width=ORB, height=CAPTION_H)
 
         for wdg in (self.orb_label, self.cap_label):
             wdg.bind("<ButtonPress-1>", self._press)
@@ -125,12 +166,6 @@ class JarvisOrb:
             wdg.bind("<ButtonRelease-1>", self._release)
             wdg.bind("<Button-3>", self._menu)
             wdg.bind("<Double-Button-1>", lambda e: self.activate())
-        # the eye: click = look at screen; drag still moves the whole window
-        self.eye_label.bind("<ButtonPress-1>", self._eye_press)
-        self.eye_label.bind("<B1-Motion>", self._drag_move)
-        self.eye_label.bind("<ButtonRelease-1>", self._eye_release)
-        self.eye_label.bind("<Button-3>", self._menu)
-        self.eye_label.bind("<Double-Button-1>", lambda e: self._look())
         self.root.bind("<Escape>", lambda e: self.quit())
         self.root.bind("<space>", lambda e: self.activate())
 
@@ -147,6 +182,7 @@ class JarvisOrb:
                                 command=lambda p=pol: self.session.set_action_policy(p))
         self.menu.add_cascade(label="Computer actions", menu=actions)
         self.menu.add_separator()
+        self.menu.add_command(label="Open Jarvis app", command=self._open_app)
         self.menu.add_command(label="Quit", command=self.quit)
 
     # --- drag vs click ---
@@ -179,31 +215,37 @@ class JarvisOrb:
     def _menu(self, e):
         self.menu.tk_popup(e.x_root, e.y_root)
 
-    # --- the built-in eye: drag to move, click (no drag) to look ---
-    def _eye_press(self, e):
-        self._drag = (e.x_root, e.y_root, self.root.winfo_x(),
-                      self.root.winfo_y(), False)
-
-    def _eye_release(self, e):
-        drag = self._drag
-        self._drag = None
-        if drag is None or drag[4]:     # a real drag, not a click
-            return
-        self._log("eye clicked")
-        self._look()
-
     # --- animation loop (main thread) ---
     def _animate(self):
         t = time.time() - self._t0
         img = self.renderer.render(self.state, t, self.level)
+
+        # The in-orb eye: ease the lids open while a look is happening, blink
+        # periodically, and sweep the eyeball around as if scanning the screen.
+        want_open = 1.0 if self.eye_state in ("looking", "done", "error") else 0.0
+        self._eye_open += (want_open - self._eye_open) * 0.20
+        blink = 1.0
+        lx = ly = 0.0
+        if self.eye_state == "looking":
+            ph = t % 2.8                       # a quick blink every ~2.8s
+            if ph < 0.18:
+                blink = abs(math.cos(ph / 0.18 * math.pi))
+            lx = 0.72 * math.sin(t * 1.6) + 0.18 * math.sin(t * 0.5 + 1.0)
+            ly = 0.45 * math.sin(t * 1.1 + 0.6)
+        open_now = self._eye_open * blink
+        eye = render_eye_overlay(ORB, open_now, lx, ly,
+                                 EYE_IRIS.get(self.eye_state, EYE_IRIS["looking"]))
+        if eye is not None:
+            img = img.convert("RGBA")
+            img.alpha_composite(eye)
+            img = img.convert("RGB")
+
         self._photo = ImageTk.PhotoImage(img)
         self.orb_label.config(image=self._photo)
-        self._eye_photo = ImageTk.PhotoImage(render_eye(EYE, self.eye_state, t))
-        self.eye_label.config(image=self._eye_photo)
         if self.cap_label.cget("text") != self.caption:
             self.cap_label.config(text=self.caption)
         if self.state == "speaking":
-            self.level = 0.5 + 0.5 * abs(__import__("math").sin(t * 9))
+            self.level = 0.5 + 0.5 * abs(math.sin(t * 9))
         self.root.after(40, self._animate)
 
     # --- thread-safe confirm dialog (the 🛡 "Ask" path) ---
@@ -269,6 +311,34 @@ class JarvisOrb:
             return
         self.eye_state = "looking"
         self.session.see_async()
+
+    def _open_app(self):
+        """Launch the full Jarvis app window as its own process. The orb keeps
+        running; the app is a separate pywebview window (its own event loop), so
+        it can't share this Tk process — we spawn it detached."""
+        if self._app_proc is not None and self._app_proc.poll() is None:
+            self.caption = "Jarvis app is already open."
+            return
+        import os
+        import subprocess
+        import sys
+        from ..config import PROJECT_ROOT
+        code = ("import sys; sys.argv=['jarvis', 'app']; "
+                "from jarvis.cli import main; main()")
+        try:
+            kwargs = {"cwd": str(PROJECT_ROOT),
+                      "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+            if os.name == "nt":          # detach so it outlives/decouples from the orb
+                kwargs["creationflags"] = (subprocess.CREATE_NEW_PROCESS_GROUP
+                                           | 0x00000008)  # DETACHED_PROCESS
+            else:
+                kwargs["start_new_session"] = True
+            self._app_proc = subprocess.Popen([sys.executable, "-c", code], **kwargs)
+            self.caption = "Opening Jarvis app..."
+            self._log("launched Jarvis app")
+        except Exception as e:
+            self.caption = f"Couldn't open app: {str(e)[:80]}"
+            self._log(f"open app failed: {e}")
 
     def _type_dialog(self):
         win = tk.Toplevel(self.root)
